@@ -149,7 +149,7 @@ test('reflect synthesizes current facts in recall order and returns their citati
   for (const { key, text } of facts) await h.retain({ key, text });
   const query = 'Café Serra';
   const answer = 'Na Serra, o café é coado e servido às 8h, sem açúcar.';
-  respond = () => chat(answer);
+  respond = () => chat(` ${answer}\n`);
   const { results } = await h.recall({ query }, h.accounts());
   assert.deepEqual(results, [facts[1], facts[2], facts[0]]);
   const expected = {
@@ -164,7 +164,7 @@ test('reflect synthesizes current facts in recall order and returns their citati
   assert.equal(request.authorization, 'Bearer ' + dummyKey);
   assert.equal(request.contentType, 'application/json');
   assert.deepEqual(request.body, {
-    model: chatModel, stream: false, max_tokens: 200, temperature: 0,
+    model: chatModel, stream: false, max_completion_tokens: 200,
     messages: [
       { role: 'system', content: reflectInstruction },
       { role: 'user', content: JSON.stringify({ query, facts: results.map(({ text }) => text) }) },
@@ -236,6 +236,23 @@ for (const [status, error, expected] of [
     assert.equal(requests.length, 1);
   });
 }
+
+test('reflect exposes the unsupported parameter HTTP 400 with a bounded body excerpt', async t => {
+  const h = await host(t);
+  await h.retain({ key: 'fact', text: 'Café coado.' });
+  const body = String.raw`{"error":{"message":"Unsupported parameter: 'max_tokens' is not supported with this model.\nUse 'max_completion_tokens' instead.","type":"invalid_request_error","param":"max_tokens"}}`;
+  const extendedBody = `${body.slice(0, -1)},"detail":"${'x'.repeat(200)}"}`;
+  for (const providerBody of [body, extendedBody]) {
+    respond = () => new Response(providerBody, { status: 400, headers: { 'content-type': 'application/json' } });
+    const response = await h.request(reflectCall({ query: 'Café' }), h.accounts());
+    assert.equal(response.status, 502);
+    assert.equal(response.body.error._tag, 'ProviderError');
+    assert.equal(response.body.error.reason, 'rejected');
+    assert.equal(response.body.error.upstream?.code, 400);
+    assert.equal(response.body.error.upstream?.message, `OpenAI HTTP 400: ${providerBody.slice(0, 200)}`);
+  }
+  assert.equal(requests.length, 2);
+});
 
 test('reflect exposes HTTP 401 evidence with echoed credentials and request data redacted', async t => {
   const h = await host(t);

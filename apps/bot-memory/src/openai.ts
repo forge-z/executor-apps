@@ -188,8 +188,10 @@ export async function synthesize(
   const result = await requestJson(ctx, account, "/v1/chat/completions", {
     model: chatModel,
     stream: false,
-    max_tokens: 200,
-    temperature: 0,
+    max_completion_tokens: 200,
+    // The provider's HTTP 400 showed that parameter support varies by model.
+    // Omitting temperature is valid. An unsupported parameter rejects the whole
+    // call. Reflect relies on the system instruction for consistent behavior.
     messages: [
       { role: "system", content: synthesisInstruction },
       { role: "user", content: userContent },
