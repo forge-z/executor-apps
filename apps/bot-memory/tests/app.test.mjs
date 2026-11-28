@@ -424,6 +424,71 @@ test('a paraphrase matches a retained vector while orthogonal facts stay out and
   }
 });
 
+// Unit vector whose cosine with axis 0 is exactly `cosine`.
+const atCosine = cosine => Response.json({
+  model, data: [{ index: 0, embedding: Array.from({ length: 256 }, (_, i) => i === 0 ? cosine : i === 1 ? Math.sqrt(1 - cosine * cosine) : 0) }],
+});
+
+test('a fact sharing words with the query is found whether or not it has a vector, and the key counts', async t => {
+  const h = await host(t);
+  const accounts = h.accounts();
+  const text = 'Commits em inglês, conventional commits.';
+  respond = () => atCosine(0.5);
+  await h.retain({ key: 'pref.commits', text }, accounts);
+  respond = () => Response.json({}, { status: 503 });
+  await h.retain({ key: 'pref.commits_copia', text }, accounts);
+  respond = () => atCosine(0.3);
+  await h.retain({ key: 'pi-bot.entrega_fluxo', text: 'Branch própria, PR com CI verde e merge por squash.' }, accounts);
+  respond = () => atCosine(1);
+  // Before: the vector row (cosine 0.5 < 0.65) was dropped and only its unembedded copy came back.
+  assert.deepEqual((await h.recall({ query: 'conventional commits', limit: 5 }, accounts)).results.map(row => row.key),
+    ['pref.commits', 'pref.commits_copia']);
+  // Before: the key was not searched, so this returned nothing in either mode.
+  for (const linked of [accounts, undefined]) {
+    assert.deepEqual((await h.recall({ query: 'Você se lembra como combinamos o fluxo de entrega?' }, linked)).results,
+      [{ key: 'pi-bot.entrega_fluxo', text: 'Branch própria, PR com CI verde e merge por squash.' }]);
+  }
+});
+
+test('short queries and repeated key namespaces do not flood recall', async t => {
+  const h = await host(t);
+  const accounts = h.accounts();
+  respond = () => atCosine(0.4);
+  for (const [key, text] of [
+    ['pi-bot.deploy', 'Deploy com docker compose no servidor principal.'],
+    ['pi-bot.lint', 'Rodar npm run lint antes de commitar.'],
+    ['pi-bot.modelo', 'Modelo padrão é o sonnet.'],
+    ['pi-bot.telegram', 'Canal principal é o Telegram.'],
+    ['pi-bot.testes', 'Rodar só o teste afetado, nunca a suíte inteira.'],
+    ['infra.backup', 'Backup diário do banco às 03:00.'],
+  ]) await h.retain({ key, text }, accounts);
+  respond = () => atCosine(1);
+  // The shared namespace matches every pi-bot key; the rarer word decides.
+  for (const linked of [undefined, accounts]) {
+    assert.deepEqual((await h.recall({ query: 'como rodamos os testes do pi-bot?', limit: 5 }, linked)).results.map(row => row.key),
+      ['pi-bot.testes']);
+  }
+  assert.deepEqual((await h.recall({ query: 'backups' }, accounts)).results.map(row => row.key), ['infra.backup']);
+  assert.deepEqual((await h.recall({ query: 'deploy' }, accounts)).results.map(row => row.key), ['pi-bot.deploy']);
+  // Only stopwords: no lexical evidence, and an average cosine (0.4) admits nothing.
+  assert.deepEqual((await h.recall({ query: 'Você se lembra?', limit: 5 }, accounts)).results, []);
+  // A one-word namespace query ties; ties resolve by key, and unrelated facts stay out.
+  assert.deepEqual((await h.recall({ query: 'pi-bot', limit: 5 })).results.map(row => row.key),
+    ['pi-bot.deploy', 'pi-bot.lint', 'pi-bot.modelo', 'pi-bot.telegram', 'pi-bot.testes']);
+});
+
+test('a fact stored while the provider was down still outranks a weaker match that has a vector', async t => {
+  const h = await host(t);
+  const accounts = h.accounts();
+  respond = () => atCosine(0.35);
+  await h.retain({ key: 'infra.servidor_reserva', text: 'Servidor reserva desligado.' }, accounts);
+  respond = () => Response.json({}, { status: 503 });
+  await h.retain({ key: 'infra.servidor_principal', text: 'Servidor principal Hetzner, acesso por Tailscale.' }, accounts);
+  respond = () => atCosine(1);
+  assert.deepEqual((await h.recall({ query: 'acesso ao servidor principal', limit: 5 }, accounts)).results.map(row => row.key),
+    ['infra.servidor_principal']);
+});
+
 test('ambiguous accounts, auth errors, malformed or large bodies and network errors fall back safely', async t => {
   const h = await host(t);
   const accounts = h.accounts();
