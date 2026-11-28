@@ -9,6 +9,8 @@ metadata:
     tags: [executor, news, installation]
 ---
 
+Human documentation is also available in [Brazilian Portuguese](README.pt-BR.md).
+
 # Install Radar News
 
 Install one private Radar News app from reviewed source. The app prepares news batches for another workflow; it does not send email or replace an existing digest.

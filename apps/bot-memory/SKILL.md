@@ -9,6 +9,8 @@ metadata:
     tags: [executor, memory, installation]
 ---
 
+Human documentation is also available in [Brazilian Portuguese](README.pt-BR.md).
+
 # Install Bot Memory
 
 ## When to Use
