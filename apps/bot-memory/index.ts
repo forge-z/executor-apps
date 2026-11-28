@@ -1,10 +1,10 @@
 import {
   array, boolean, defineApp, jsonSchema, mutation, number, object, query, router, string,
-  type Infer, type MutationContext, type QueryContext, type Schema, type SqlReader,
+  ProviderError, type Infer, type MutationContext, type QueryContext, type Schema, type SqlReader,
 } from "apps";
 import { always } from "apps/operations/approval";
 import { choice, forgetOutput, listOutput, type ListedFact } from "./src/admin-schema.js";
-import { embed, normalizeVector, openai, providerFailures } from "./src/openai.js";
+import { embed, normalizeVector, openai, providerFailures, synthesize } from "./src/openai.js";
 
 const requirements = { app: { accounts: { openai: openai.many() } } };
 const capacity = 300;
@@ -37,6 +37,10 @@ type WriteContext = MutationContext<typeof requirements>;
 // Recall is on the bot's reply path: Pi Bot waits 3 s for describe + call through Executor.
 // The query embedding gets a smaller share so a slow provider still leaves time to return lexical results.
 const recallEmbeddingBudgetMs = 1_200;
+const reflectChatBudgetMs = 8_000;
+const maxQueryLength = 300;
+const defaultSearchLimit = 3;
+const maxSearchLimit = 5;
 const defaultReindexBatch = 10;
 const maxReindexBatch = 20;
 const accountStates = ["missing_account", "multiple_accounts"] as const;
@@ -56,6 +60,11 @@ const recallOutput = object({
   mode: choice(["lexical", "semantic"]),
   embedding: choice([...embeddingStates, "used", "no_vectors"]),
   results: array(fact),
+});
+const reflectOutput = object({
+  answer: string(),
+  facts: array(object({ key: string(), revision: number() })),
+  error: choice(providerFailures).optional(),
 });
 const reindexOutput = object({
   status: choice(["invalid_input", "ok"]),
@@ -228,16 +237,20 @@ const recall = query({
   output: recallOutput,
 }, async (ctx: ReadContext, input): Promise<RecallResult> => {
   const text = input.query.trim();
-  const limit = input.limit ?? 3;
-  if (!validLength(text, 300) || !Number.isInteger(limit) || limit < 1 || limit > 5) {
+  const limit = input.limit ?? defaultSearchLimit;
+  if (!validLength(text, maxQueryLength) || !Number.isInteger(limit) || limit < 1 || limit > maxSearchLimit) {
     return { status: "invalid_input", mode: "lexical", embedding: "not_attempted", results: [] };
   }
+  return searchMemory(ctx, text, limit);
+});
 
+async function searchMemory(
+  ctx: ReadContext, text: string, limit: number, selected = selectAccount(ctx.app.accounts.openai),
+): Promise<RecallResult> {
   let rows = readMemory(ctx.sql);
   const lexical = (embedding: RecallResult["embedding"]): RecallResult => ({
     status: "ok", mode: "lexical", embedding, results: rank(rows, text, limit),
   });
-  const selected = selectAccount(ctx.app.accounts.openai);
   if (!selected.account) return lexical(selected.reason);
   if (!rows.some(row => storedVector(row.embedding))) return lexical("no_vectors");
 
@@ -247,6 +260,35 @@ const recall = query({
   if (!result.ok) return lexical(result.reason);
   if (!rows.some(row => storedVector(row.embedding))) return lexical("no_vectors");
   return { status: "ok", mode: "semantic", embedding: "used", results: rank(rows, text, limit, result.vector) };
+}
+
+const reflect = query({
+  description: "Use only when the user explicitly asks for a short synthesis of recalled facts.",
+  input: object({
+    query: jsonSchema({
+      type: "string",
+      description: "Search text, 1–300 characters after trimming.",
+      // Count the span between the first and last non-whitespace code points.
+      pattern: `^\\s*\\S(?:[\\s\\S]{0,${maxQueryLength - 2}}\\S)?\\s*$`,
+    }) as Schema<string>,
+    limit: (jsonSchema({
+      type: "integer", minimum: 1, maximum: maxSearchLimit,
+      description: "Whole number from 1 to 5. Defaults to 3.",
+    }) as Schema<number>).optional(),
+  }),
+  output: reflectOutput,
+}, async (ctx: ReadContext, { query: input, limit = defaultSearchLimit }): Promise<Infer<typeof reflectOutput>> => {
+  const selected = selectAccount(ctx.app.accounts.openai);
+  if (!selected.account) throw new ProviderError({ reason: "unavailable" });
+
+  const text = input.trim();
+  const { results } = await searchMemory(ctx, text, limit, selected);
+  if (!results.length) return { answer: "Não encontrei na memória fatos que correspondam à consulta.", facts: [] };
+
+  const reply = await synthesize(ctx, selected.account, text, results.map(fact => fact.text), reflectChatBudgetMs);
+  const facts = results.map(({ key, revision }) => ({ key, revision }));
+  if (!reply.ok) return { answer: "", facts, error: reply.reason };
+  return { answer: reply.answer, facts };
 });
 
 export const listMemory = query({
@@ -345,5 +387,5 @@ export const reindexMemory = mutation({
 });
 
 export default defineApp(requirements, {
-  tools: router({ retain, recall, admin: router({ list: listMemory, forget: forgetMemory, reindex: reindexMemory }) }),
+  tools: router({ retain, recall, reflect, admin: router({ list: listMemory, forget: forgetMemory, reindex: reindexMemory }) }),
 });

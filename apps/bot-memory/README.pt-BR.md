@@ -6,6 +6,8 @@ Dê ao bot um espaço de armazenamento pequeno e persistente para os fatos que e
 
 Consulte o [guia de instalação](SKILL.md) para implantar e verificar o app.
 
+Cada chamada de síntese com `reflect` gera cobrança da OpenAI. Exclua `reflect` das conexões de bots e exponha apenas `retain` e `recall`.
+
 | Ferramenta | Entrada | Comportamento |
 | --- | --- | --- |
 | `retain` | `{ key, text, expectedRevision? }` | Armazena ou corrige um fato. Uma correção mantém a revisão anterior para análise humana. Repetir o mesmo texto dispensa a geração de embedding e não cria revisão. Uma chave esquecida retorna `forgotten` com `not_attempted` no campo de embedding, mesmo quando `expectedRevision` é informado. Nas demais chamadas válidas com `expectedRevision`, uma divergência de revisão retorna `stale_revision` sem gravar nem chamar o provedor (0 indica que a chave ainda não pode existir). |

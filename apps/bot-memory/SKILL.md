@@ -23,6 +23,8 @@ Use a trusted revision of this repository and an authorized Executor management 
 
 Before deployment or activation, ensure every bot connection that can reach this app excludes `admin.*`. Replace any `all` policy, including on an existing installation, with an explicit selection of this app’s `retain` and `recall` tools. Read back the configuration and check the selection with a scoped client. Hold rollout if Executor cannot enforce that scope. Obtain authorization separately for any permission change.
 
+Each `reflect` synthesis incurs an OpenAI charge. Exclude `reflect` from bot connections and expose only `retain` and `recall`.
+
 ## Procedure
 
 1. Read Executor’s app-authoring skill and its deploy.md and accounts.md references. Discover exact tool contracts with MCP search and describe. Verify the SDK pin in package.json is supported. If the chosen app already exists, stop unless an update was authorized; use the documented update flow rather than creating a duplicate.
