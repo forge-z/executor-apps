@@ -4,7 +4,8 @@ const model = "text-embedding-3-small";
 const origin = "https://api.openai.com";
 const dimensions = 256;
 const maxResponseBytes = 64 * 1024;
-const timeoutMs = 2_500;
+/** Default bound for one provider call, used by health, retain and reindex. */
+export const defaultTimeoutMs = 2_500;
 
 type FetchContext = { fetch: typeof fetch; signal: AbortSignal };
 type HttpFailure = "unauthorized" | "rate_limited" | "unavailable" | "rejected";
@@ -56,7 +57,9 @@ function httpFailure(status: number): HttpFailure {
   return "rejected";
 }
 
-async function requestJson(ctx: FetchContext, account: AccountRequest, input?: string): Promise<JsonResult> {
+async function requestJson(
+  ctx: FetchContext, account: AccountRequest, input?: string, timeoutMs = defaultTimeoutMs,
+): Promise<JsonResult> {
   const timeout = AbortSignal.timeout(timeoutMs);
   const signal = AbortSignal.any([ctx.signal, timeout]);
   const cancelled = (): JsonResult => ({ ok: false, reason: ctx.signal.aborted ? "cancelled" : "timeout" });
@@ -115,8 +118,8 @@ export function normalizeVector(value: unknown): number[] | undefined {
   return scaled.map(item => item / norm);
 }
 
-export async function embed(ctx: FetchContext, account: AccountRequest, input: string) {
-  const result = await requestJson(ctx, account, input);
+export async function embed(ctx: FetchContext, account: AccountRequest, input: string, timeoutMs = defaultTimeoutMs) {
+  const result = await requestJson(ctx, account, input, timeoutMs);
   if (!result.ok) return result;
   const payload = asObject(result.value);
   const items = payload?.data;

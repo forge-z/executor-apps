@@ -106,6 +106,9 @@ async function host(t, seedLegacy, legacyMigrationCount = 1) {
     retain: (input, accounts) => success({ operation: 'call', tool: 'retain', kind: 'mutation', input }, accounts),
     recall: (input, accounts) => success({ operation: 'call', tool: 'recall', kind: 'query', input }, accounts),
     list: (input = {}) => success({ operation: 'query', name: 'admin.list', input }, { openai: [account()] }),
+    reindex: (input = {}, accounts = { openai: [account()] }) => success(
+      { operation: 'call', tool: 'admin.reindex', kind: 'mutation', input }, accounts,
+    ),
     forget: input => success(
       { operation: 'call', tool: 'admin.forget', kind: 'mutation', input },
       { openai: [account()] }, { tool: 'admin.forget', input },
@@ -132,7 +135,7 @@ test('real SDK migration and retained bot tools support accent-insensitive lexic
   const catalog = await h.success({ operation: 'inspect', tools: ['retain', 'recall'] });
   assert.deepEqual(catalog.tools.map(tool => [tool.name, tool.readOnly]).sort(), [['recall', true], ['retain', false]]);
   for (const tool of catalog.tools) {
-    assert.deepEqual(Object.keys(tool.inputSchema.properties).sort(), tool.name === 'recall' ? ['limit', 'query'] : ['key', 'text']);
+    assert.deepEqual(Object.keys(tool.inputSchema.properties).sort(), tool.name === 'recall' ? ['limit', 'query'] : ['expectedRevision', 'key', 'text']);
     assert.ok(tool.outputSchema);
   }
 
@@ -265,7 +268,7 @@ test('admin catalog is namespaced and both tool and browser-shaped mutations req
   const h = await host(t);
   const catalog = await h.success({ operation: 'inspect', detail: 'summary' });
   assert.deepEqual(catalog.tools.map(tool => [tool.name, tool.readOnly]).sort(), [
-    ['admin.forget', false], ['admin.list', true], ['recall', true], ['retain', false],
+    ['admin.forget', false], ['admin.list', true], ['admin.reindex', false], ['recall', true], ['retain', false],
   ]);
   const { tools } = await h.success({ operation: 'inspect', tools: ['admin.forget', 'admin.list'] });
   for (const tool of tools) {
@@ -544,4 +547,138 @@ test('a stalled embedding response times out and leaves lexical recall usable', 
   });
   assert.equal(requests.length, 2);
   assert.equal(requests[1].signal.aborted, true);
+});
+
+test('retain with expectedRevision writes only on the current revision and makes no provider call when stale', async t => {
+  const h = await host(t);
+  const accounts = h.accounts();
+  respond = () => embedding(0);
+  assert.deepEqual(await h.retain({ key: 'pref.escrita', text: 'Frases curtas.', expectedRevision: 0 }, accounts), {
+    status: 'stored', key: 'pref.escrita', embedding: 'stored',
+  });
+  // Two writers both read revision 1; the second correction must not clobber the first.
+  assert.equal((await h.retain({ key: 'pref.escrita', text: 'Frases curtas, sem emoji.', expectedRevision: 1 }, accounts)).status, 'stored');
+  const fetches = requests.length;
+  assert.deepEqual(await h.retain({ key: 'pref.escrita', text: 'Texto longo.', expectedRevision: 1 }, accounts), {
+    status: 'stale_revision', key: 'pref.escrita', embedding: 'not_attempted',
+  });
+  assert.equal((await h.retain({ key: 'pref.escrita', text: 'Outro.', expectedRevision: 0 })).status, 'stale_revision');
+  assert.equal((await h.retain({ key: 'ausente', text: 'Novo.', expectedRevision: 3 })).status, 'stale_revision');
+  assert.equal(requests.length, fetches);
+  assert.deepEqual((await h.list({ filter: 'pref' })).rows, [{
+    key: 'pref.escrita', text: 'Frases curtas, sem emoji.', revision: 2, history: [{ revision: 1, text: 'Frases curtas.' }],
+  }]);
+  assert.equal((await h.retain({ key: 'pref.escrita', text: ' Frases curtas, sem emoji. ', expectedRevision: 2 })).status, 'unchanged');
+  for (const expectedRevision of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal((await h.retain({ key: 'pref.escrita', text: 'x', expectedRevision })).status, 'invalid_input');
+  }
+  // Omitting it keeps the previous last-writer-wins behavior.
+  assert.equal((await h.retain({ key: 'pref.escrita', text: 'Sem revisão.' })).status, 'stored');
+  await h.forget({ key: 'pref.escrita', expectedRevision: 3 });
+  assert.equal((await h.retain({ key: 'pref.escrita', text: 'Volta?', expectedRevision: 0 })).status, 'forgotten');
+});
+
+test('a stalled query embedding falls back to lexical within the recall budget, well inside the consumer deadline', { timeout: 6000 }, async t => {
+  const h = await host(t);
+  const accounts = h.accounts();
+  respond = () => embedding(0);
+  await h.retain({ key: 'fact', text: 'Café' }, accounts);
+  respond = () => new Promise(() => {});
+  const keepAlive = setTimeout(() => {}, 5000);
+  t.after(() => clearTimeout(keepAlive));
+  const started = performance.now();
+  assert.deepEqual(await h.recall({ query: 'cafe' }, accounts), {
+    status: 'ok', mode: 'lexical', embedding: 'timeout', results: [{ key: 'fact', text: 'Café' }],
+  });
+  const elapsed = performance.now() - started;
+  // Pi Bot waits 3 000 ms for describe + call; recall must answer with room to spare.
+  assert.ok(elapsed >= 1_100 && elapsed < 1_700, String(elapsed));
+});
+
+test('admin.reindex backfills facts stored while the provider was down, then semantic recall finds them', async t => {
+  const h = await host(t, db => {
+    db.prepare('INSERT INTO memory VALUES (?, ?, ?, ?)').run('legacy', 'Vetor legado inválido', 2, '[1,2,3]');
+  });
+  const accounts = h.accounts();
+  const { tools } = await h.success({ operation: 'inspect', tools: ['admin.reindex'] });
+  assert.deepEqual(Object.keys(tools[0].inputSchema.properties).sort(), ['cursor', 'limit', 'onlyMissing']);
+  respond = () => Response.json({ error: { message: upstreamSecret } }, { status: 503 });
+  for (const key of ['alpha', 'beta', 'gamma']) {
+    assert.equal((await h.retain({ key, text: 'Fato ' + key }, accounts)).embedding, 'unavailable');
+  }
+  // The replay path still does not retry; backfill is the explicit repair.
+  assert.equal((await h.retain({ key: 'alpha', text: 'Fato alpha' }, accounts)).embedding, 'not_attempted');
+  assert.equal((await h.recall({ query: 'qualquer' }, accounts)).embedding, 'no_vectors');
+
+  const fetches = requests.length;
+  assert.deepEqual(await h.reindex({}, { openai: [] }), {
+    status: 'ok', embedding: 'missing_account', attempted: 0, stored: 0, superseded: 0, remaining: 4, nextCursor: null,
+  });
+  assert.equal(requests.length, fetches);
+  for (const input of [{ limit: 0 }, { limit: 21 }, { limit: 1.5 }, { cursor: 'BAD' }]) {
+    assert.equal((await h.reindex(input)).status, 'invalid_input');
+  }
+
+  // The second call fails: stop there, report what is left, do not hammer the provider.
+  let calls = 0;
+  respond = () => ++calls === 2 ? Response.json({}, { status: 429 }) : embedding(0);
+  assert.deepEqual(await h.reindex({ limit: 3 }), {
+    status: 'ok', embedding: 'rate_limited', attempted: 2, stored: 1, superseded: 0, remaining: 3, nextCursor: 'alpha',
+  });
+  respond = request => embedding(request.body.input === 'Fato gamma' ? 1 : 0);
+  assert.deepEqual(await h.reindex(), {
+    status: 'ok', embedding: 'used', attempted: 3, stored: 3, superseded: 0, remaining: 0, nextCursor: null,
+  });
+  assert.deepEqual(await h.reindex(), {
+    status: 'ok', embedding: 'used', attempted: 0, stored: 0, superseded: 0, remaining: 0, nextCursor: null,
+  });
+  assert.ok(h.db.prepare('SELECT embedding FROM memory WHERE key = ?').get('legacy').embedding.length > 100);
+  respond = () => embedding(1);
+  assert.deepEqual(await h.recall({ query: 'paráfrase sem palavras em comum' }, accounts), {
+    status: 'ok', mode: 'semantic', embedding: 'used', results: [{ key: 'gamma', text: 'Fato gamma' }],
+  });
+  assert.doesNotMatch(JSON.stringify(await h.list()), new RegExp(upstreamSecret));
+});
+
+test('admin.reindex pages a full re-embed and never attaches a vector to a corrected or forgotten fact', { timeout: 6000 }, async t => {
+  const h = await host(t);
+  const accounts = h.accounts();
+  respond = () => embedding(0);
+  for (const key of ['a1', 'a2', 'a3']) await h.retain({ key, text: 'Texto ' + key }, accounts);
+  respond = () => embedding(1);
+  assert.deepEqual(await h.reindex({ onlyMissing: false, limit: 2 }), {
+    status: 'ok', embedding: 'used', attempted: 2, stored: 2, superseded: 0, remaining: 1, nextCursor: 'a2',
+  });
+  respond = () => Response.json({}, { status: 500 });
+  assert.equal((await h.reindex({ onlyMissing: false, cursor: 'a2' })).nextCursor, 'a2');
+  respond = () => embedding(1);
+  assert.deepEqual(await h.reindex({ onlyMissing: false, cursor: 'a2' }), {
+    status: 'ok', embedding: 'used', attempted: 1, stored: 1, superseded: 0, remaining: 0, nextCursor: null,
+  });
+
+  const started = Promise.withResolvers();
+  const reply = Promise.withResolvers();
+  respond = () => { started.resolve(); return reply.promise; };
+  const pending = h.reindex({ onlyMissing: false, limit: 1 });
+  await started.promise;
+  respond = () => embedding(2);
+  assert.equal((await h.retain({ key: 'a1', text: 'Texto corrigido' }, accounts)).embedding, 'stored');
+  const corrected = h.db.prepare('SELECT embedding FROM memory WHERE key = ?').get('a1').embedding;
+  reply.resolve(embedding(0));
+  assert.deepEqual(await pending, {
+    status: 'ok', embedding: 'used', attempted: 1, stored: 0, superseded: 1, remaining: 2, nextCursor: 'a1',
+  });
+  assert.equal(h.db.prepare('SELECT embedding FROM memory WHERE key = ?').get('a1').embedding, corrected);
+
+  respond = () => Response.json({}, { status: 503 });
+  await h.retain({ key: 'b1', text: 'Sem vetor' }, accounts);
+  const gate = Promise.withResolvers();
+  const asked = Promise.withResolvers();
+  respond = () => { asked.resolve(); return gate.promise; };
+  const backfill = h.reindex();
+  await asked.promise;
+  assert.deepEqual(await h.forget({ key: 'b1', expectedRevision: 1 }), { status: 'forgotten' });
+  gate.resolve(embedding(0));
+  assert.equal((await backfill).superseded, 1);
+  assert.equal(h.db.prepare('SELECT count(*) AS n FROM memory WHERE key = ?').get('b1').n, 0);
 });

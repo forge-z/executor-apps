@@ -1,5 +1,5 @@
 import {
-  array, defineApp, jsonSchema, mutation, number, object, query, router, string,
+  array, boolean, defineApp, jsonSchema, mutation, number, object, query, router, string,
   type Infer, type MutationContext, type QueryContext, type Schema, type SqlReader,
 } from "apps";
 import { always } from "apps/operations/approval";
@@ -17,6 +17,11 @@ const stopwords = new Set("a ao aos as com da das de do dos e em na nas no nos o
 
 type ReadContext = QueryContext<typeof requirements>;
 type WriteContext = MutationContext<typeof requirements>;
+// Recall is on the bot's reply path: Pi Bot waits 3 s for describe + call through Executor.
+// The query embedding gets a smaller share so a slow provider still leaves time to return lexical results.
+const recallEmbeddingBudgetMs = 1_200;
+const defaultReindexBatch = 10;
+const maxReindexBatch = 20;
 const accountStates = ["missing_account", "multiple_accounts"] as const;
 const embeddingStates = [...accountStates, ...providerFailures, "not_attempted"] as const;
 const fact = object({ key: string(), text: string() });
@@ -24,7 +29,7 @@ type Fact = Infer<typeof fact>;
 type MemoryRow = Fact & { revision: number; embedding: string | null };
 
 const retainOutput = object({
-  status: choice(["invalid_input", "full", "unchanged", "stored", "forgotten"]),
+  status: choice(["invalid_input", "full", "unchanged", "stored", "forgotten", "stale_revision"]),
   key: jsonSchema({ type: ["string", "null"] }) as Schema<string | null>,
   embedding: choice([...embeddingStates, "stored", "superseded"]),
 });
@@ -33,6 +38,15 @@ const recallOutput = object({
   mode: choice(["lexical", "semantic"]),
   embedding: choice([...embeddingStates, "used", "no_vectors"]),
   results: array(fact),
+});
+const reindexOutput = object({
+  status: choice(["invalid_input", "ok"]),
+  embedding: choice([...embeddingStates, "used"]),
+  attempted: number(),
+  stored: number(),
+  superseded: number(),
+  remaining: number(),
+  nextCursor: jsonSchema({ type: ["string", "null"] }) as Schema<string | null>,
 });
 type RetainResult = Infer<typeof retainOutput>;
 type RecallResult = Infer<typeof recallOutput>;
@@ -96,18 +110,25 @@ const retain = mutation({
   input: object({
     key: string({ description: "ASCII key matching [a-z0-9][a-z0-9_.-]{0,63}." }),
     text: string({ description: "Explicit fact, 1–600 characters after trimming." }),
+    expectedRevision: number({
+      description: "Optional. The revision this write is based on; 0 means the key must not exist yet. A mismatch returns stale_revision and writes nothing.",
+    }).optional(),
   }),
   output: retainOutput,
 }, async (ctx: WriteContext, input): Promise<RetainResult> => {
-  const { key } = input;
+  const { key, expectedRevision } = input;
   const text = input.text.trim();
-  if (!keyPattern.test(key) || !validLength(text, 600)) {
+  if (!keyPattern.test(key) || !validLength(text, 600) ||
+      (expectedRevision !== undefined && (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0))) {
     return { status: "invalid_input", key: null, embedding: "not_attempted" };
   }
 
   const saved = ctx.sql.transaction(tx => {
     if (isForgotten(tx, key)) return { status: "forgotten" } as const;
     const current = tx.exec<MemoryRow>("SELECT key, text, revision, embedding FROM memory WHERE key = ?", key).toArray()[0];
+    if (expectedRevision !== undefined && (current?.revision ?? 0) !== expectedRevision) {
+      return { status: "stale_revision" } as const;
+    }
     if (current?.text === text) return { status: "unchanged", hasVector: current.embedding !== null } as const;
     if (current) {
       if (tx.exec<{ count: number }>("SELECT count(*) AS count FROM memory_history").one().count >= historyCapacity) {
@@ -126,7 +147,9 @@ const retain = mutation({
   });
 
   const { status } = saved;
-  if (status === "full" || status === "forgotten") return { status, key, embedding: "not_attempted" };
+  if (status === "full" || status === "forgotten" || status === "stale_revision") {
+    return { status, key, embedding: "not_attempted" };
+  }
   const selected = selectAccount(ctx.app.accounts.openai);
   if (!selected.account) return { status, key, embedding: selected.reason };
   if (status === "unchanged") return { status, key, embedding: saved.hasVector ? "stored" : "not_attempted" };
@@ -162,7 +185,7 @@ const recall = query({
   if (!selected.account) return lexical(selected.reason);
   if (!rows.some(row => storedVector(row.embedding))) return lexical("no_vectors");
 
-  const result = await embed(ctx, selected.account, text);
+  const result = await embed(ctx, selected.account, text, recallEmbeddingBudgetMs);
   // A correction can commit while the provider is answering.
   rows = readMemory(ctx.sql);
   if (!result.ok) return lexical(result.reason);
@@ -225,6 +248,46 @@ export const forgetMemory = mutation({
   });
 });
 
+export const reindexMemory = mutation({
+  description: "Backfill embeddings in key order, one provider call per fact, stopping at the first provider failure. Repeat while remaining is above 0.",
+  input: object({
+    onlyMissing: boolean({ description: "Only facts without a usable vector. Defaults to true. Use false with nextCursor to re-embed every fact." }).optional(),
+    limit: number({ description: `Whole number from 1 to ${maxReindexBatch}. Defaults to ${defaultReindexBatch}.` }).optional(),
+    cursor: string({ description: "Start after this key. Use nextCursor from the preceding call." }).optional(),
+  }),
+  output: reindexOutput,
+}, async (ctx: WriteContext, { onlyMissing = true, limit = defaultReindexBatch, cursor }): Promise<Infer<typeof reindexOutput>> => {
+  const counts = { attempted: 0, stored: 0, superseded: 0 };
+  if ((cursor !== undefined && !keyPattern.test(cursor)) || !Number.isInteger(limit) || limit < 1 || limit > maxReindexBatch) {
+    return { status: "invalid_input", embedding: "not_attempted", ...counts, remaining: 0, nextCursor: null };
+  }
+  const candidates = readMemory(ctx.sql)
+    .filter(row => row.key > (cursor ?? "") && (!onlyMissing || !storedVector(row.embedding)));
+  const selected = selectAccount(ctx.app.accounts.openai);
+  let embedding: Infer<typeof reindexOutput>["embedding"] = selected.account ? "used" : selected.reason;
+  let processed = 0;
+  if (selected.account) {
+    for (const row of candidates.slice(0, limit)) {
+      counts.attempted++;
+      const result = await embed(ctx, selected.account, row.text);
+      if (!result.ok) {
+        embedding = result.reason;
+        break;
+      }
+      // A correction or forget can commit while the provider is answering.
+      const updated = ctx.sql.exec(
+        "UPDATE memory SET embedding = ? WHERE key = ? AND revision = ?", JSON.stringify(result.vector), row.key, row.revision,
+      );
+      counts[updated.rowsWritten > 0 ? "stored" : "superseded"]++;
+      processed++;
+    }
+  }
+  const remaining = candidates.length - processed;
+  // On a failure before any progress, keep the caller's cursor so a re-embed-all pass does not restart.
+  const nextCursor = remaining === 0 ? null : processed > 0 ? candidates[processed - 1].key : cursor ?? null;
+  return { status: "ok", embedding, ...counts, remaining, nextCursor };
+});
+
 export default defineApp(requirements, {
-  tools: router({ retain, recall, admin: router({ list: listMemory, forget: forgetMemory }) }),
+  tools: router({ retain, recall, admin: router({ list: listMemory, forget: forgetMemory, reindex: reindexMemory }) }),
 });
