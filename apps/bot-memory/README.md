@@ -6,6 +6,8 @@ Give a bot a small, persistent store for facts it should remember across session
 
 See the [installation skill](SKILL.md) for deployment and verification.
 
+Each `reflect` synthesis incurs an OpenAI charge. Exclude `reflect` from bot connections and expose only `retain` and `recall`.
+
 | Tool | Input | Behavior |
 | --- | --- | --- |
 | `retain` | `{ key, text, expectedRevision? }` | Stores or corrects a fact. A correction keeps the previous revision for human review. An identical repeat skips embedding and adds no revision. A forgotten key returns `forgotten` with embedding `not_attempted`, even when `expectedRevision` is supplied. For other valid requests with `expectedRevision`, a mismatch returns `stale_revision` without a write or a provider call (0 means the key must not exist yet). |
