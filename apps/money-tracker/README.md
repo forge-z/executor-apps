@@ -1,3 +1,5 @@
+English · [Português](README.pt-BR.md)
+
 # Money Tracker
 
 An Executor app for splitting group expenses, adapted from [lakafior/Dutch](https://github.com/lakafior/Dutch) (DutchKit, MPL-2.0).
