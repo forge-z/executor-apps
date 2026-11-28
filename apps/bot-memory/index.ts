@@ -62,6 +62,7 @@ const reflectOutput = object({
   answer: string(),
   facts: array(object({ key: string(), revision: number() })),
   error: choice(providerFailures).optional(),
+  message: string().optional(),
 });
 const reindexOutput = object({
   status: choice(["invalid_input", "ok"]),
@@ -286,7 +287,9 @@ const reflect = query({
 
   const reply = await synthesize(ctx, selected.account, text, results.map(fact => fact.text), reflectChatBudgetMs);
   const facts = results.map(({ key, revision }) => ({ key, revision }));
-  if (!reply.ok) return { answer: "", facts, error: reply.reason };
+  if (!reply.ok) return {
+    answer: "", facts, error: reply.reason, ...(reply.evidence && { message: reply.evidence.message }),
+  };
   return { answer: reply.answer, facts };
 });
 

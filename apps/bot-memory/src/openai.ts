@@ -6,6 +6,7 @@ const synthesisInstruction = "Responda à pergunta usando apenas os fatos fornec
 const origin = "https://api.openai.com";
 const dimensions = 256;
 const maxResponseBytes = 64 * 1024;
+const maxExcerptCharacters = 200;
 /** Default bound for one provider call, used by health, retain and reindex. */
 export const defaultTimeoutMs = 2_500;
 
@@ -16,13 +17,14 @@ export const providerFailures = [
   "invalid_response", "network_error", "timeout", "cancelled",
 ] as const;
 type Failure = typeof providerFailures[number];
-type JsonResult = { ok: true; value: unknown } | { ok: false; reason: Failure };
+type Evidence = { status: number; message: string };
+type FailedJson = { ok: false; reason: Failure; evidence?: Evidence };
+type JsonResult = { ok: true; value: unknown; invalidEvidence?: () => Evidence } | FailedJson;
+type ResponseBody = { bytes: Uint8Array; complete: boolean };
 
-class InvalidResponse extends Error {}
-
-async function boundedJson(response: Response, signal: AbortSignal): Promise<unknown> {
+async function boundedBody(response: Response, signal: AbortSignal): Promise<ResponseBody> {
   const reader = response.body?.getReader();
-  if (!reader) throw new InvalidResponse();
+  if (!reader) return { bytes: new Uint8Array(), complete: true };
   const bytes = new Uint8Array(maxResponseBytes);
   let length = 0;
   let complete = false;
@@ -36,20 +38,40 @@ async function boundedJson(response: Response, signal: AbortSignal): Promise<unk
         complete = true;
         break;
       }
-      if (chunk.value.byteLength > bytes.length - length) throw new InvalidResponse();
-      bytes.set(chunk.value, length);
-      length += chunk.value.byteLength;
+      const remaining = bytes.length - length;
+      const prefix = chunk.value.subarray(0, remaining);
+      bytes.set(prefix, length);
+      length += prefix.byteLength;
+      if (chunk.value.byteLength > remaining) break;
     }
-    try {
-      return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, length)));
-    } catch {
-      throw new InvalidResponse();
-    }
+    return { bytes: bytes.subarray(0, length), complete };
   } finally {
     signal.removeEventListener("abort", cancel);
     if (!complete) cancel();
     reader.releaseLock();
   }
+}
+
+function compactWhitespace(value: string): string {
+  return value.replace(/\s+/gu, " ").trim();
+}
+
+function responseExcerpt(body: ResponseBody, privateValues: readonly string[]): string {
+  const jsonEscape = (value: string) => JSON.stringify(value).slice(1, -1);
+  const spellings = [...new Set(privateValues.flatMap(value => [value, jsonEscape(value), jsonEscape(jsonEscape(value))])
+    .map(compactWhitespace).filter(Boolean))].sort((a, b) => b.length - a.length);
+  const text = compactWhitespace(new TextDecoder().decode(body.bytes, { stream: !body.complete }));
+  const escaped = spellings.map(value => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const redacted = escaped.length ? text.replace(new RegExp(escaped.join("|"), "gu"), "[redacted]") : text;
+  const characters = Array.from(redacted);
+  // Leave room for a private value that might straddle the byte limit.
+  const lookahead = body.complete ? 0 : (spellings[0]?.length ?? 0);
+  return characters.slice(0, Math.max(0, Math.min(maxExcerptCharacters, characters.length - lookahead))).join("");
+}
+
+function responseEvidence(status: number, excerpt: string, invalid = false): Evidence {
+  const context = invalid ? " (invalid response)" : "";
+  return { status, message: `OpenAI HTTP ${status}${context}: ${excerpt || "[response body unavailable]"}` };
 }
 
 function httpFailure(status: number): HttpFailure {
@@ -59,39 +81,61 @@ function httpFailure(status: number): HttpFailure {
   return "rejected";
 }
 
-function asProviderError(reason: Failure): ProviderError | undefined {
+function asProviderError(reason: Failure, evidence?: Evidence): ProviderError | undefined {
   if (reason === "unauthorized" || reason === "rate_limited" || reason === "unavailable" || reason === "rejected") {
-    return new ProviderError({ reason });
+    if (!evidence) return new ProviderError({ reason });
+    const { status, message } = evidence;
+    const error = new ProviderError({ reason, status, upstream: { code: status, message } });
+    error.message = message;
+    return error;
   }
 }
 
 async function requestJson(
   ctx: FetchContext, account: AccountRequest, path: string, body?: object, timeoutMs = defaultTimeoutMs,
+  privateValues?: readonly string[],
 ): Promise<JsonResult> {
   const timeout = AbortSignal.timeout(timeoutMs);
   const signal = AbortSignal.any([ctx.signal, timeout]);
-  const cancelled = (): JsonResult => ({ ok: false, reason: ctx.signal.aborted ? "cancelled" : "timeout" });
+  let httpError: FailedJson | undefined;
+  const cancelled = (): FailedJson => httpError ?? { ok: false, reason: ctx.signal.aborted ? "cancelled" : "timeout" };
 
   async function request(): Promise<JsonResult> {
     try {
       const authorization = account.headers();
-      const response = await ctx.fetch(origin + path, body === undefined
-        ? { method: "GET", redirect: "manual", headers: authorization, signal }
-        : {
-          method: "POST",
-          redirect: "manual",
-          headers: { ...authorization, "content-type": "application/json" },
-          body: JSON.stringify(body),
-          signal,
-        });
-      if (signal.aborted || !response.ok) {
+      const requestBody = body === undefined ? undefined : JSON.stringify(body);
+      const headers = body === undefined ? authorization : { ...authorization, "content-type": "application/json" };
+      const response = await ctx.fetch(origin + path, requestBody === undefined
+        ? { method: "GET", redirect: "manual", headers, signal }
+        : { method: "POST", redirect: "manual", headers, body: requestBody, signal });
+      if (signal.aborted || (!response.ok && !privateValues)) {
         if (response.body) void response.body.cancel().catch(() => {});
         return signal.aborted ? cancelled() : { ok: false, reason: httpFailure(response.status) };
       }
-      return { ok: true, value: await boundedJson(response, signal) };
-    } catch (error) {
+      if (!response.ok) {
+        // Keep the HTTP classification if reading the optional evidence fails or stalls.
+        httpError = { ok: false, reason: httpFailure(response.status), evidence: responseEvidence(response.status, "") };
+      }
+      const received = await boundedBody(response, signal);
+      const describe = privateValues && ((invalid: boolean) => responseEvidence(response.status, responseExcerpt(received, [
+        ...privateValues, requestBody ?? "", ...Object.values(headers),
+        authorization.authorization?.replace(/^Bearer /i, "") ?? "", ...response.headers.values(),
+      ]), invalid));
+      if (httpError) return { ...httpError, evidence: describe?.(false) ?? httpError.evidence };
+
+      const invalidEvidence = describe && (() => describe(true));
+      const invalid = (): FailedJson => ({ ok: false, reason: "invalid_response", evidence: invalidEvidence?.() });
+      if (!received.complete) return invalid();
+      let value: unknown;
+      try {
+        value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(received.bytes));
+      } catch {
+        return invalid();
+      }
+      return { ok: true, value, invalidEvidence };
+    } catch {
       if (signal.aborted) return cancelled();
-      return { ok: false, reason: error instanceof InvalidResponse ? "invalid_response" : "network_error" };
+      return httpError ?? { ok: false, reason: "network_error" };
     }
   }
 
@@ -140,6 +184,7 @@ export async function embed(ctx: FetchContext, account: AccountRequest, input: s
 export async function synthesize(
   ctx: FetchContext, account: AccountRequest, query: string, facts: readonly string[], timeoutMs = defaultTimeoutMs,
 ) {
+  const userContent = JSON.stringify({ query, facts });
   const result = await requestJson(ctx, account, "/v1/chat/completions", {
     model: chatModel,
     stream: false,
@@ -147,11 +192,11 @@ export async function synthesize(
     temperature: 0,
     messages: [
       { role: "system", content: synthesisInstruction },
-      { role: "user", content: JSON.stringify({ query, facts }) },
+      { role: "user", content: userContent },
     ],
-  }, timeoutMs);
+  }, timeoutMs, [synthesisInstruction, userContent, query, ...facts]);
   if (!result.ok) {
-    const error = asProviderError(result.reason);
+    const error = asProviderError(result.reason, result.evidence);
     if (error) throw error;
     // The SDK's ProviderError cannot carry local codes such as timeout or invalid_response.
     return result;
@@ -160,7 +205,9 @@ export async function synthesize(
   const choice = Array.isArray(choices) && choices.length === 1 ? asObject(choices[0]) : undefined;
   const content = asObject(choice?.message)?.content;
   const answer = typeof content === "string" ? content.trim() : "";
-  return answer ? { ok: true as const, answer } : { ok: false as const, reason: "invalid_response" as const };
+  return answer ? { ok: true as const, answer } : {
+    ok: false as const, reason: "invalid_response" as const, evidence: result.invalidEvidence?.(),
+  };
 }
 
 export const openai = defineProvider({
