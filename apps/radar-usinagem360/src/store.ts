@@ -453,6 +453,87 @@ export function failureStreaks(
   return out;
 }
 
+export interface ShadowSourceControl {
+  blockedReason: string | null;
+  blockedUntilMs: number;
+  zeroRounds: number;
+  pausedUntilMs: number;
+}
+
+export type ShadowSourceControls = Record<string, ShadowSourceControl>;
+
+const integer = (v: unknown) => {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
+};
+
+/** Estado persistido da camada sombra; leitura completa porque o inventário é pequeno. */
+export function readShadowSourceStates(
+  reader: SqlReaderLike,
+): ShadowSourceControls {
+  const rows = reader
+    .exec(
+      "SELECT source_id, blocked_reason, blocked_until_ms, zero_rounds, paused_until_ms FROM shadow_source_state ORDER BY source_id LIMIT CAST(? AS INTEGER)",
+      1000,
+    )
+    .toArray();
+  const out: ShadowSourceControls = {};
+  for (const row of rows) {
+    const id = String(row.source_id ?? "");
+    if (!id) continue;
+    out[id] = {
+      blockedReason:
+        row.blocked_reason === null || row.blocked_reason === undefined
+          ? null
+          : String(row.blocked_reason),
+      blockedUntilMs: integer(row.blocked_until_ms),
+      zeroRounds: integer(row.zero_rounds),
+      pausedUntilMs: integer(row.paused_until_ms),
+    };
+  }
+  return out;
+}
+
+/** Upsert transacional dos controles; linha vazia é removida e estado antigo é podado. */
+export function writeShadowSourceStates(
+  sql: SqlLike,
+  states: ShadowSourceControls,
+  nowMs: number,
+): void {
+  sql.transaction((tx) => {
+    for (const [sourceId, state] of Object.entries(states)) {
+      const id = sourceId.slice(0, 100);
+      if (!id) continue;
+      const blockedUntilMs = integer(state.blockedUntilMs);
+      const zeroRounds = integer(state.zeroRounds);
+      const pausedUntilMs = integer(state.pausedUntilMs);
+      const blockedReason = blockedUntilMs
+        ? String(state.blockedReason ?? "acesso_negado").slice(0, 64)
+        : null;
+      if (!blockedUntilMs && !zeroRounds && !pausedUntilMs) {
+        tx.exec("DELETE FROM shadow_source_state WHERE source_id = ?", id);
+        continue;
+      }
+      tx.exec(
+        "INSERT INTO shadow_source_state (source_id, blocked_reason, blocked_until_ms, zero_rounds, paused_until_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(source_id) DO UPDATE SET blocked_reason = excluded.blocked_reason, blocked_until_ms = excluded.blocked_until_ms, zero_rounds = excluded.zero_rounds, paused_until_ms = excluded.paused_until_ms, updated_at_ms = excluded.updated_at_ms",
+        id,
+        blockedReason,
+        blockedUntilMs,
+        zeroRounds,
+        pausedUntilMs,
+        Math.trunc(nowMs),
+      );
+    }
+    tx.exec(
+      "DELETE FROM shadow_source_state WHERE updated_at_ms < ? AND blocked_until_ms < ? AND paused_until_ms < ?",
+      Math.trunc(nowMs) - 30 * 24 * 60 * 60 * 1000,
+      Math.trunc(nowMs),
+      Math.trunc(nowMs),
+    );
+    return null;
+  });
+}
+
 export type ClaimResult =
   | { state: "cached"; resp: Record<string, unknown> }
   | { state: "pending" }

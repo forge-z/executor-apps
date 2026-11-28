@@ -317,8 +317,12 @@ export function createShadowNet(args: {
       | "origem_nao_verificada"
     >
   >();
-  const signalOf = () =>
-    AbortSignal.any([args.signal, AbortSignal.timeout(SHADOW.requestMs)]);
+  const signalOf = (scope?: AbortSignal) =>
+    AbortSignal.any(
+      scope
+        ? [args.signal, scope, AbortSignal.timeout(SHADOW.requestMs)]
+        : [args.signal, AbortSignal.timeout(SHADOW.requestMs)],
+    );
   async function once(url: string, signal: AbortSignal) {
     return args.fetch(url, {
       redirect: "manual",
@@ -326,9 +330,12 @@ export function createShadowNet(args: {
       headers: { "user-agent": UA },
     });
   }
-  async function robot(origin: string): Promise<Robots | null> {
+  async function robot(
+    origin: string,
+    scope?: AbortSignal,
+  ): Promise<Robots | null> {
     try {
-      const s = signalOf(),
+      const s = signalOf(scope),
         r = await once(`${origin}/robots.txt`, s);
       if (r.status === 404 || r.status === 410) {
         void r.body?.cancel().catch(() => {});
@@ -347,6 +354,7 @@ export function createShadowNet(args: {
   }
   async function verify(
     url: string,
+    scope?: AbortSignal,
   ): Promise<
     "permitido" | "acesso_negado" | "robots_bloqueado" | "origem_nao_verificada"
   > {
@@ -354,7 +362,7 @@ export function createShadowNet(args: {
     const u = new URL(url);
     let cached = robots.get(u.origin);
     if (!cached) {
-      cached = robot(u.origin);
+      cached = robot(u.origin, scope);
       robots.set(u.origin, cached);
     }
     const rules = await cached;
@@ -367,7 +375,7 @@ export function createShadowNet(args: {
     )
       return "robots_bloqueado";
     try {
-      const s = signalOf(),
+      const s = signalOf(scope),
         r = await once(url, s);
       if (allowedStatus(r.status)) {
         void r.body?.cancel().catch(() => {});
@@ -385,7 +393,12 @@ export function createShadowNet(args: {
       return "origem_nao_verificada";
     }
   }
-  async function post(stage: Stage, identity: string, body: unknown) {
+  async function post(
+    stage: Stage,
+    identity: string,
+    body: unknown,
+    scope?: AbortSignal,
+  ) {
     const provider = stage === "treg" ? "treg" : "exa";
     const key = stage + "\n" + identity;
     if (
@@ -403,7 +416,7 @@ export function createShadowNet(args: {
     used.add(key);
     tally[provider]++;
     let cost: number | null = null;
-    const s = signalOf();
+    const s = signalOf(scope);
     try {
       const url =
         stage === "treg"
@@ -476,10 +489,10 @@ export function createShadowNet(args: {
   return {
     post,
     tally,
-    preflight(url: string) {
+    preflight(url: string, scope?: AbortSignal) {
       let p = directPages.get(url);
       if (!p) {
-        p = verify(url);
+        p = verify(url, scope);
         directPages.set(url, p);
       }
       return p;

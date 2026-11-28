@@ -27,7 +27,26 @@ import {
   type Page,
 } from "./shadow-net.js";
 import { SELECTION } from "./config.js";
-import { completeShadow, type SqlLike } from "./store.js";
+import {
+  completeShadow,
+  readShadowSourceStates,
+  writeShadowSourceStates,
+  type ShadowSourceControl,
+  type ShadowSourceControls,
+  type SqlLike,
+} from "./store.js";
+import {
+  SHADOW_FONTES_MAX_MS,
+  SHADOW_FONTES_TTL_MS,
+  bloqueioExpirado,
+  devePularFonte,
+  disjuntorAberto,
+  excedeuTetoFonte,
+  motivoBloqueioEstrutural,
+  proximaEtapa,
+  registrarRodadaFonte,
+  type EstadoFonteSombra,
+} from "./shadow-policy.js";
 
 export function classifyDate(
   s: Stamp,
@@ -288,12 +307,14 @@ type Deps = {
   maxOps?: number;
   signal?: AbortSignal;
   deadlineMs?: number;
+  sourceControls?: ShadowSourceControls;
 };
 type Candidate = {
   link: string;
   title: string;
   published: string | null;
   recovery: boolean;
+  fromExaSearch: boolean;
 };
 type Evidence = {
   provedor: "treg" | "exa";
@@ -345,7 +366,11 @@ function inCutoff(
 export async function runShadow(
   doc: Row,
   deps: Deps,
-): Promise<{ meta: Row; rows: ScoredRow[] }> {
+): Promise<{
+  meta: Row;
+  rows: ScoredRow[];
+  sourceControls: ShadowSourceControls;
+}> {
   const now = deps.now ?? Date.now,
     started = now();
   const w = doc.window as Row | undefined;
@@ -391,18 +416,54 @@ export async function runShadow(
     SHADOW.maxProviderCalls,
   );
   const exhausted = () => net.tally.exa + net.tally.treg >= maxOps;
+  const emptyControl = (): ShadowSourceControl => ({
+    blockedReason: null,
+    blockedUntilMs: 0,
+    zeroRounds: 0,
+    pausedUntilMs: 0,
+  });
+  const controls = new Map<string, ShadowSourceControl>();
+  for (const [id, state] of Object.entries(deps.sourceControls ?? {}))
+    controls.set(id, { ...emptyControl(), ...state });
+  const touchedControls = new Set<string>();
+  const policyState = (id: string): EstadoFonteSombra => {
+    const state = controls.get(id) ?? emptyControl();
+    return {
+      bloqueadoAteMs: state.blockedUntilMs,
+      motivoBloqueio: state.blockedReason,
+      rodadasSemGanho: state.zeroRounds,
+      pausadoAteMs: state.pausedUntilMs,
+    };
+  };
+  const persistBlock = (id: string, reason: string, atMs: number) => {
+    const current = controls.get(id) ?? emptyControl();
+    if (current.blockedUntilMs > atMs) return;
+    controls.set(id, {
+      ...current,
+      blockedReason: reason,
+      blockedUntilMs: atMs + SHADOW_FONTES_TTL_MS,
+    });
+    touchedControls.add(id);
+  };
+  const clearBlock = (id: string) => {
+    const current = controls.get(id) ?? emptyControl();
+    if (!current.blockedUntilMs && !current.blockedReason) return;
+    controls.set(id, { ...current, blockedReason: null, blockedUntilMs: 0 });
+    touchedControls.add(id);
+  };
   const pages = new Map<string, Promise<Page>>();
   function page(
     stage: "treg" | "exa_contents",
     url: string,
     listing: boolean,
     valid: (s: string) => unknown,
+    post: typeof net.post,
   ) {
     const key = [stage, listing ? "listing" : "article", url].join("\n");
     let p = pages.get(key);
     if (!p) {
       p = (async () => {
-        const result = await net.post(
+        const result = await post(
           stage,
           key,
           stage === "treg"
@@ -444,31 +505,76 @@ export async function runShadow(
     const finish = (resultado?: string) => {
       if (resultado) m.resultado = resultado;
       m.ms = Math.max(0, now() - at);
-      return { m, rows };
+      const avaliar = ![
+        "fonte_desconhecida",
+        "context_only",
+        "documento_fora_do_escopo",
+        "disjuntor_aberto",
+        "cancelado",
+        "orcamento_esgotado",
+      ].includes(m.resultado);
+      return { m, rows, avaliar };
     };
     if (!source || source.bucket === "excluded")
       return finish("fonte_desconhecida");
     if (source.note?.includes("context_only")) return finish("context_only");
     if (source.tipo === "documento" || entry.tipo === "documento")
       return finish("documento_fora_do_escopo");
-    if (
-      blocked.has(id) ||
-      denied.test(text(entry.motivo)) ||
+    const entradaMotivo = text(entry.motivo);
+    const motivoEntrada = motivoBloqueioEstrutural(entradaMotivo)
+      ? entradaMotivo
+      : null;
+    const motivoConhecido =
+      motivoEntrada ??
+      (blocked.has(id) ||
+      denied.test(entradaMotivo) ||
       /403 recorrente/i.test(source.note ?? "")
-    )
-      return finish("acesso_negado_conhecido");
+        ? "acesso_negado_conhecido"
+        : null);
+    const estadoInicial = policyState(id);
+    if (disjuntorAberto(estadoInicial, now()))
+      return finish("disjuntor_aberto");
+    if (devePularFonte(estadoInicial, now(), motivoConhecido)) {
+      if (motivoConhecido) persistBlock(id, motivoConhecido, now());
+      return finish(
+        motivoConhecido ??
+          estadoInicial.motivoBloqueio ??
+          "acesso_negado_conhecido",
+      );
+    }
     if (signal.aborted || exhausted())
       return finish(signal.aborted ? "cancelado" : "orcamento_esgotado");
     const valid = sourceValidator(source),
       seen = new Set<string>();
     let eligible = 0,
-      stopped = false;
+      stopped = false,
+      chamadasFonte = 0;
+    const relogioFonte = AbortSignal.timeout(SHADOW_FONTES_MAX_MS);
+    const tetoFonte = () =>
+      relogioFonte.aborted ||
+      excedeuTetoFonte({
+        chamadasPagas: chamadasFonte,
+        inicioMs: at,
+        agoraMs: now(),
+      });
+    const postFonte: typeof net.post = (stage, identity, body) => {
+      if (tetoFonte()) return Promise.resolve({ error: "limite_fonte" as const });
+      chamadasFonte++;
+      return net.post(stage, identity, body, relogioFonte);
+    };
+    const pageFonte = (
+      stage: "treg" | "exa_contents",
+      url: string,
+      listing: boolean,
+      validPage: (s: string) => unknown,
+    ) => page(stage, url, listing, validPage, postFonte);
     const add = (
       list: Candidate[],
       url: string,
       title: string,
       published: string | null = null,
       recovery = false,
+      fromExaSearch = false,
     ) => {
       if (list.length >= SHADOW.maxCandidates) return;
       const link = valid(url);
@@ -480,12 +586,18 @@ export async function runShadow(
         m.conhecidos++;
         return;
       }
-      list.push({ link, title, published, recovery });
+      list.push({ link, title, published, recovery, fromExaSearch });
     };
     const error = (result: Extract<Page, { ok: false }>) => {
       m.erro = result.error;
       if (result.denied) {
-        m.resultado = "acesso_negado";
+        const bloqueioEstrutural = motivoBloqueioEstrutural(result.error)
+          ? result.error
+          : result.error.startsWith("provedor_http_")
+            ? "acesso_negado"
+            : null;
+        if (bloqueioEstrutural) persistBlock(id, bloqueioEstrutural, now());
+        m.resultado = result.error;
         stopped = true;
       }
     };
@@ -506,8 +618,9 @@ export async function runShadow(
       return out;
     }
     const preflight = async (url: string) => {
-      const p = await net.preflight(url);
+      const p = await net.preflight(url, relogioFonte);
       if (signal.aborted) return "cancelado";
+      if (relogioFonte.aborted) return "tempo_esgotado_fonte";
       return p === "origem_nao_verificada" ? "robots_indisponivel" : p;
     };
     async function readArticles(list: Candidate[], phaseCap: number) {
@@ -516,6 +629,7 @@ export async function runShadow(
           stopped ||
           signal.aborted ||
           exhausted() ||
+          tetoFonte() ||
           eligible >= SHADOW.maxArticles ||
           m.analisados >= SHADOW.maxCandidates
         )
@@ -540,14 +654,13 @@ export async function runShadow(
         const access = await preflight(c.link);
         if (access !== "permitido") {
           row.status = access;
-          if (access !== "robots_bloqueado") {
-            stopped = true;
-            m.resultado = access;
-          }
+          if (motivoBloqueioEstrutural(access)) persistBlock(id, access, now());
+          stopped = true;
+          m.resultado = access;
           continue;
         }
-        let provider: "treg" | "exa" = "treg",
-          calls = 1,
+        let provider: "treg" | "exa" = "exa",
+          calls = 0,
           description = "";
         let stamp: Stamp | null = null,
           conflict = false,
@@ -575,20 +688,29 @@ export async function runShadow(
             provider = from;
           }
         };
-        const scraped = await page("treg", c.link, false, valid);
-        if (scraped.ok) inspect(scraped, "treg");
-        else error(scraped);
+        calls++;
+        const ex = await pageFonte("exa_contents", c.link, false, valid);
+        if (ex.ok) inspect(ex, "exa");
+        else error(ex);
+        const exaContentsFalhou = !ex.ok || !stamp;
+        const trilha = {
+          exaSearchFeita: c.fromExaSearch,
+          exaRetornouCandidatos: c.fromExaSearch,
+          exaContentsTentada: true,
+          exaContentsFalhou: exaContentsFalhou,
+        };
         if (
           !stopped &&
           !stamp &&
-          !conflict &&
           !signal.aborted &&
-          !exhausted()
+          !exhausted() &&
+          !tetoFonte() &&
+          proximaEtapa(trilha) === "treg"
         ) {
           calls++;
-          const ex = await page("exa_contents", c.link, false, valid);
-          if (ex.ok) inspect(ex, "exa");
-          else error(ex);
+          const scraped = await pageFonte("treg", c.link, false, valid);
+          if (scraped.ok) inspect(scraped, "treg");
+          else error(scraped);
         }
         if (stopped) {
           row.status = "acesso_negado";
@@ -649,6 +771,14 @@ export async function runShadow(
         }
       }
     }
+    if (bloqueioExpirado(policyState(id), now())) {
+      const access = await preflight(source.endpoint);
+      if (access !== "permitido") {
+        if (motivoBloqueioEstrutural(access)) persistBlock(id, access, now());
+        return finish(access);
+      }
+      clearBlock(id);
+    }
     const recovery: Candidate[] = [];
     for (const r of undated)
       if (has(r.source_ids, id))
@@ -664,33 +794,23 @@ export async function runShadow(
       !stopped &&
       !signal.aborted &&
       !exhausted() &&
+      !tetoFonte() &&
       eligible < SHADOW.maxArticles &&
       m.analisados < SHADOW.maxCandidates;
     if (need()) {
       const access = await preflight(source.endpoint);
       if (access !== "permitido") {
+        if (motivoBloqueioEstrutural(access)) persistBlock(id, access, now());
         m.resultado = access;
         stopped = true;
       }
     }
-    if (need() && source.tipo !== "busca") {
-      const p = await page(
-        "treg",
-        source.endpoint,
-        true,
-        (u) => new URL(u).origin === new URL(source.endpoint).origin,
-      );
-      if (p.ok) await readArticles(listCandidates(p), SHADOW.maxArticles);
-      else error(p);
-      if (need() && eligible === 0) {
-        const ex = await page("exa_contents", source.endpoint, true, valid);
-        if (ex.ok) await readArticles(listCandidates(ex), SHADOW.maxArticles);
-        else error(ex);
-      }
-    }
-    if (need() && (source.tipo === "busca" || eligible === 0)) {
+    let exaSearchFeita = false;
+    const searchExa = async () => {
+      if (exaSearchFeita || !need()) return;
+      exaSearchFeita = true;
       const domain = new URL(source.endpoint).hostname.replace(/^www\./, "");
-      const r = await net.post(
+      const r = await postFonte(
         "exa_search",
         id,
         exaSearchBody(
@@ -704,7 +824,8 @@ export async function runShadow(
         const hits = parseExaSearch(r.json),
           found: Candidate[] = [];
         m.exa_retornados = hits.length;
-        for (const h of hits) add(found, h.url, h.title, h.published);
+        for (const h of hits)
+          add(found, h.url, h.title, h.published, false, true);
         await readArticles(found, SHADOW.maxCandidates);
       } else
         error({
@@ -712,11 +833,19 @@ export async function runShadow(
           error: r.error,
           ...("denied" in r && r.denied ? { denied: true as const } : {}),
         });
+    };
+    if (need()) await searchExa();
+    if (need() && source.tipo !== "busca") {
+      const ex = await pageFonte("exa_contents", source.endpoint, true, valid);
+      if (ex.ok) await readArticles(listCandidates(ex), SHADOW.maxArticles);
+      else error(ex);
     }
     if (signal.aborted) return finish("cancelado");
+    if (relogioFonte.aborted) return finish("tempo_esgotado_fonte");
     if (stopped) return finish();
     if (eligible) return finish("concluido");
     if (exhausted() || m.erro === "limite") return finish("orcamento_esgotado");
+    if (m.erro === "limite_fonte") return finish("limite_fonte");
     if (
       m.erro &&
       m.erro !== "exa_conteudo_indisponivel" &&
@@ -756,6 +885,30 @@ export async function runShadow(
     }
     if (row.status === "em_janela") accepted.set(key, row.titulo);
   }
+  const fontesComGanho = new Set(
+    rows.filter((r) => r.status === "em_janela").map((r) => r.source_id),
+  );
+  for (const slot of slots) {
+    if (!slot.avaliar) continue;
+    const id = slot.m.id;
+    const next = registrarRodadaFonte(
+      policyState(id),
+      fontesComGanho.has(id),
+      now(),
+    );
+    controls.set(id, {
+      blockedReason: next.motivoBloqueio ?? null,
+      blockedUntilMs: next.bloqueadoAteMs ?? 0,
+      zeroRounds: next.rodadasSemGanho ?? 0,
+      pausedUntilMs: next.pausadoAteMs ?? 0,
+    });
+    touchedControls.add(id);
+  }
+  const sourceControls: ShadowSourceControls = {};
+  for (const id of touchedControls) {
+    const state = controls.get(id);
+    if (state) sourceControls[id] = state;
+  }
   const novas = rows.filter(
       (r) => r.status === "em_janela" && r.tipo === "nova",
     ).length,
@@ -771,6 +924,7 @@ export async function runShadow(
         "orcamento_esgotado",
         "robots_indisponivel",
         "provedor_indisponivel",
+        "tempo_esgotado_fonte",
       ].includes(f.resultado),
     );
   return {
@@ -787,6 +941,7 @@ export async function runShadow(
       },
     },
     rows,
+    sourceControls,
   };
 }
 export async function runShadowStage(args: {
@@ -804,7 +959,13 @@ export async function runShadowStage(args: {
     return "nao_executado";
   }
   try {
-    const out = await runShadow(args.doc, args.deps);
+    const sourceControls = readShadowSourceStates(args.sql);
+    const out = await runShadow(args.doc, { ...args.deps, sourceControls });
+    writeShadowSourceStates(
+      args.sql,
+      out.sourceControls,
+      args.deps.now?.() ?? Date.now(),
+    );
     completeShadow(args.sql, args.runId, out);
     return String(out.meta.state);
   } catch {
