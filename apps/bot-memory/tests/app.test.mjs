@@ -5,6 +5,7 @@ import test, { beforeEach } from 'node:test';
 import { createAppHandler, hostContext } from 'apps/host';
 import { AppUiApi } from 'apps/ui/contracts';
 import app from '../build/index.js';
+import { synthesize } from '../build/src/openai.js';
 
 const model = 'text-embedding-3-small';
 const chatModel = 'gpt-6-luna';
@@ -202,7 +203,7 @@ test('reflect uses semantic recall for paraphrases and skips chat when that sear
   assert.deepEqual(requests.map(request => request.url), [api + '/embeddings']);
 });
 
-test('reflect uses the provider failure codes without retrying or leaking the upstream body', async t => {
+test('reflect keeps the provider failure codes and does not retry', async t => {
   const h = await host(t);
   const accounts = h.accounts();
   const input = { query: 'Café' };
@@ -213,14 +214,80 @@ test('reflect uses the provider failure codes without retrying or leaking the up
     assert.equal(response.status, 502);
     assert.equal(response.body.error._tag, 'ProviderError');
     assert.equal(response.body.error.reason, reason);
-    assert.doesNotMatch(JSON.stringify(response.body), new RegExp(upstreamSecret + '|' + dummyKey));
   }
-  for (const fixture of [() => new Response('{' + upstreamSecret), () => chat('  ')]) {
-    respond = fixture;
-    const response = await h.reflect(input, accounts);
-    assert.deepEqual(response, { answer: '', facts: [{ key: 'fact', revision: 1 }], error: 'invalid_response' });
+  assert.equal(requests.length, 3);
+});
+
+for (const [status, error, expected] of [
+  [400, { message: "Unsupported   parameter: 'max_tokens'…" },
+    `OpenAI HTTP 400: {"error":{"message":"Unsupported parameter: 'max_tokens'…"}}`],
+  [404, { code: 'model_not_found', message: "The model 'gpt-6-luna' does not exist." },
+    `OpenAI HTTP 404: {"error":{"code":"model_not_found","message":"The model 'gpt-6-luna' does not exist."}}`],
+]) {
+  test(`reflect exposes the provider's HTTP ${status} evidence as a rejected error`, async t => {
+    const h = await host(t);
+    await h.retain({ key: 'fact', text: 'Café coado.' });
+    respond = () => Response.json({ error }, { status });
+    const response = await h.request(reflectCall({ query: 'Café' }), h.accounts());
+    assert.equal(response.status, 502);
+    assert.equal(response.body.error._tag, 'ProviderError');
+    assert.equal(response.body.error.reason, 'rejected');
+    assert.equal(response.body.error.upstream?.message, expected);
+    assert.equal(requests.length, 1);
+  });
+}
+
+test('reflect exposes HTTP 401 evidence with echoed credentials and request data redacted', async t => {
+  const h = await host(t);
+  const key = 'sk-distinctive-offline-reflect-fixture-401';
+  const authorization = `Bearer ${key}`;
+  const query = 'Café confidencial';
+  const fact = 'Café confidencial, receita "reservada".\nUsar água morna.';
+  const responseHeader = 'private-auth-challenge';
+  await h.retain({ key: 'fact', text: fact });
+  const accounts = { openai: [{ ...h.account(), fields: { key } }] };
+  respond = request => Response.json({
+    error: { message: `Invalid key ${key}; ${request.authorization}; ${responseHeader}` },
+    echoedMessages: request.body.messages,
+  }, { status: 401, headers: { 'www-authenticate': responseHeader } });
+  const response = await h.request(reflectCall({ query }), accounts);
+  assert.equal(requests[0].authorization, authorization);
+  assert.equal(response.body.error.reason, 'unauthorized');
+  const message = response.body.error.upstream?.message;
+  assert.match(message, /HTTP 401.*Invalid key/);
+  for (const value of [key, 'Bearer ', responseHeader, query, 'receita', 'água morna', 'Responda à pergunta']) {
+    assert.ok(!message.includes(value), `the message echoed ${value}`);
   }
-  assert.equal(requests.length, 5);
+  // Also check the thrown error before the host applies its own secret redaction.
+  await assert.rejects(synthesize({ fetch, signal: new AbortController().signal }, {
+    headers: () => ({ authorization }),
+  }, query, [fact]), error => {
+    assert.ok(!error.message.includes(key));
+    assert.equal(error.message, message);
+    return true;
+  });
+});
+
+test('reflect describes invalid HTTP 200 JSON with a whitespace-collapsed Unicode excerpt', async t => {
+  const h = await host(t);
+  await h.retain({ key: 'fact', text: 'Café coado.' });
+  respond = () => new Response('  Bad\n\tJSON  ' + 'é'.repeat(190) + '🍵tail');
+  const response = await h.reflect({ query: 'Café' }, h.accounts());
+  assert.deepEqual(response, {
+    answer: '', facts: [{ key: 'fact', revision: 1 }], error: 'invalid_response',
+    message: 'OpenAI HTTP 200 (invalid response): Bad JSON ' + 'é'.repeat(190) + '🍵',
+  });
+});
+
+test('reflect describes a parsed HTTP 200 body with an unexpected chat payload', async t => {
+  const h = await host(t);
+  await h.retain({ key: 'fact', text: 'Café coado.' });
+  respond = () => Response.json({ choices: [], unexpected: 'empty choices' });
+  const response = await h.reflect({ query: 'Café' }, h.accounts());
+  assert.deepEqual(response, {
+    answer: '', facts: [{ key: 'fact', revision: 1 }], error: 'invalid_response',
+    message: 'OpenAI HTTP 200 (invalid response): {"choices":[],"unexpected":"empty choices"}',
+  });
 });
 
 test('reflect times out a hanging chat call on its own 8 second budget without retrying', { timeout: 12_000 }, async t => {
