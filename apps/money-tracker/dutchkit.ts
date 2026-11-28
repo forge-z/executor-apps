@@ -4,6 +4,18 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+/** Accepts comma or dot decimals and Brazilian grouping before a decimal comma. */
+export function parseMajorAmount(text: string): number | undefined {
+  let value = text.trim();
+  if (/^(?:\d+|\d{1,3}(?:\.\d{3})+),\d+$/.test(value)) {
+    value = value.replaceAll(".", "").replace(",", ".");
+  } else if (!/^\d+(?:\.\d+)?$/.test(value)) {
+    return undefined;
+  }
+  const amount = Number(value);
+  return Number.isFinite(amount) ? amount : undefined;
+}
+
 export function roundHalfAwayFromZero(x: number): number {
   return x >= 0 ? Math.round(x) : -Math.round(-x);
 }
@@ -100,6 +112,24 @@ export function transfersFor(list: { participant: Participant; amountCents: numb
 export function convertedCents(amountMajor: number, rate: number): number | undefined {
   if (!(rate > 0) || !Number.isFinite(rate) || !Number.isFinite(amountMajor) || amountMajor < 0) return undefined;
   return roundHalfAwayFromZero((amountMajor / rate) * 100);
+}
+
+/** Builds the amount fields for one payment mode, omitting inapplicable JSON keys. */
+export function expenseAmountFields(amount: number | undefined, foreign?: { currency: string; rate: number | undefined }) {
+  if (amount === undefined || !Number.isFinite(amount) || amount <= 0) throw new Error("invalid_amount");
+  if (!foreign) {
+    const cents = moneyFromAmount(amount);
+    if (!Number.isSafeInteger(cents) || cents <= 0) throw new Error("invalid_amount");
+    return { amountMajor: amount };
+  }
+
+  const { rate } = foreign;
+  if (rate === undefined || !Number.isFinite(rate) || rate <= 0) throw new Error("invalid_rate");
+  const currency = foreign.currency.trim().toUpperCase();
+  if (!/^[A-Z]{3}$/.test(currency)) throw new Error("invalid_currency");
+  const cents = convertedCents(amount, rate);
+  if (cents === undefined || !Number.isSafeInteger(cents) || cents <= 0) throw new Error("invalid_foreign");
+  return { foreignAmount: amount, foreignCurrency: currency, foreignRate: rate };
 }
 
 const adjectives = ["amber","aqua","azure","beige","blush","bronze","cerulean","coral","crimson","cyan","emerald","fuchsia","gold","indigo","ivory","jade","lavender","lilac","lime","magenta","maroon","mint","navy","olive","orange","peach","periwinkle","pink","plum","purple","red","rose","ruby","salmon","sapphire","scarlet","silver","tan","teal","turquoise","violet","white","yellow"];

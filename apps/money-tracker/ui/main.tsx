@@ -4,8 +4,10 @@ import { createRoot } from "react-dom/client";
 import { array, object, string } from "apps";
 import { createAppClient, mutationReference, queryReference } from "apps/client";
 import { useAppQuery } from "apps/react";
+import { expenseAmountFields, parseMajorAmount } from "../dutchkit.js";
 import type { addExpense, addMember, createGroup, groupSummary, listExpenses, listGroups, listMembers, removeExpense, removeGroup } from "../index.js";
 import { Expense, Group, Member, SummaryOut } from "../schema.js";
+import { saveErrorMessage } from "./save-error.js";
 import "./style.css";
 
 const client = createAppClient();
@@ -60,17 +62,19 @@ function App() {
   async function run(work: () => Promise<unknown>) {
     setFailure("");
     try { await work(); }
-    catch (e) { setFailure("Não consegui salvar: " + (e && e.message ? e.message : "erro desconhecido")); }
+    catch (error) { setFailure("Não consegui salvar: " + saveErrorMessage(error)); }
   }
 
   const detail = groups.find(g => g.id === selected);
-  const amountNumber = Number(amount.replace(",", "."));
-  const formValid = !!detail && !!payer && Number.isFinite(amountNumber) && amountNumber > 0 && members.some(m => weights[m.id] !== false);
+  const amountNumber = parseMajorAmount(amount);
   const keptMembers = members.filter(m => weights[m.id] !== false);
-  const weightOf = (m) => { const parsed = Math.round(Number((weightValues[m.id] || "100").replace(",", "."))); return Number.isFinite(parsed) && parsed > 0 ? parsed : 100; };
-  const totalWeight = keptMembers.reduce((sum, m) => sum + weightOf(m), 0);
-  const splitPreview = !foreign && amountNumber > 0 && totalWeight > 0
-    ? keptMembers.map(m => m.name + " " + (amountNumber * weightOf(m) / totalWeight).toFixed(2)).join(" · ")
+  const weightOf = (memberId: string) => {
+    const weight = Math.round(parseMajorAmount(weightValues[memberId] ?? "") ?? 100);
+    return Number.isSafeInteger(weight) && weight > 0 ? weight : 100;
+  };
+  const totalWeight = keptMembers.reduce((sum, m) => sum + weightOf(m.id), 0);
+  const splitPreview = !foreign && amountNumber !== undefined && amountNumber > 0 && totalWeight > 0
+    ? keptMembers.map(m => m.name + " " + (amountNumber * weightOf(m.id) / totalWeight).toFixed(2)).join(" · ")
     : "";
 
   return (
@@ -86,11 +90,15 @@ function App() {
 
       {!detail ? (
         <section className="mt-6">
-          <form onSubmit={e => { e.preventDefault(); if (!groupName.trim()) return; void run(async () => {
-            const group = await newGroup({ name: groupName.trim(), currency: groupCurrency.trim().toUpperCase() });
+          <form onSubmit={e => { e.preventDefault(); void run(async () => {
+            const name = groupName.trim();
+            const currency = groupCurrency.trim().toUpperCase();
+            if (!name || name.length > 120) throw new Error("invalid_group_name");
+            if (!/^[A-Z]{3}$/.test(currency)) throw new Error("invalid_currency");
+            const group = await newGroup({ name, currency });
             setGroupName(""); setSelected(group.id);
           }); }} className="bg-white border border-[#e4e4dd] rounded-xl p-4 flex flex-wrap gap-2">
-            <input value={groupName} onChange={e => setGroupName(e.target.value)} placeholder="Nome do grupo" className="border border-[#ddd] rounded-lg px-3 py-2 text-sm flex-1 min-w-48" required />
+            <input value={groupName} onChange={e => setGroupName(e.target.value)} placeholder="Nome do grupo" className="border border-[#ddd] rounded-lg px-3 py-2 text-sm flex-1 min-w-48" />
             <input value={groupCurrency} onChange={e => setGroupCurrency(e.target.value)} placeholder="Moeda" maxLength={3} className="border border-[#ddd] rounded-lg px-3 py-2 text-sm w-24" />
             <button className="rounded-lg bg-[#2f3a31] text-white text-sm px-4 py-2 cursor-pointer">Criar grupo</button>
           </form>
@@ -117,8 +125,10 @@ function App() {
           <div className="mt-4 flex flex-wrap gap-2 items-center">
             {members.map(m => <span key={m.id} className="rounded-full border border-[#deded7] bg-white px-3 py-1 text-sm">{m.name}</span>)}
           </div>
-          <form onSubmit={e => { e.preventDefault(); if (!memberName.trim()) return; void run(async () => {
-            await newMember({ groupId: detail.id, name: memberName.trim() });
+          <form onSubmit={e => { e.preventDefault(); void run(async () => {
+            const name = memberName.trim();
+            if (!name || name.length > 80) throw new Error("invalid_member_name");
+            await newMember({ groupId: detail.id, name });
             setMemberName("");
           }); }} className="mt-2 flex gap-2">
             <input value={memberName} onChange={e => setMemberName(e.target.value)} placeholder="Nome do participante" className="border border-[#ddd] rounded-lg px-3 py-2 text-sm" />
@@ -145,24 +155,19 @@ function App() {
           ) : null}
 
           <form onSubmit={e => { e.preventDefault(); void run(async () => {
-            const kept = members.filter(m => weights[m.id] !== false).map(m => {
-                          const parsed = Math.round(Number((weightValues[m.id] || "100").replace(",", ".")));
-                          return { memberId: m.id, weight: Number.isFinite(parsed) && parsed > 0 ? parsed : 100 };
-                        });
-            if (!payer || kept.length === 0) throw new Error("invalid");
+            const amountFields = expenseAmountFields(amountNumber, foreign ? { currency: foreignCurrency, rate: parseMajorAmount(rate) } : undefined);
+            if (!members.some(m => m.id === payer)) throw new Error("payer_not_member");
+            if (keptMembers.length === 0) throw new Error("invalid_shares");
             await newExpense({
               groupId: detail.id, payerId: payer, title: title.trim(),
-              amountMajor: foreign ? undefined : Number(amount.replace(",", ".")),
-              foreignAmount: foreign ? Number(amount.replace(",", ".")) : undefined,
-              foreignCurrency: foreign ? foreignCurrency.trim().toUpperCase() : undefined,
-              foreignRate: foreign ? Number(rate.replace(",", ".")) : undefined,
-              weights: kept,
+              ...amountFields,
+              weights: keptMembers.map(m => ({ memberId: m.id, weight: weightOf(m.id) })),
             });
             setTitle(""); setAmount(""); setRate("");
           }); }} className="mt-6 bg-white border border-[#e4e4dd] rounded-xl p-4 grid gap-3 sm:grid-cols-2">
             <h3 className="sm:col-span-2 text-sm font-medium m-0">Novo lançamento</h3>
             <input value={title} onChange={e => setTitle(e.target.value)} placeholder="Descrição" className="border border-[#ddd] rounded-lg px-3 py-2 text-sm" />
-            <input value={amount} onChange={e => setAmount(e.target.value)} placeholder={foreign ? "Valor pago lá fora" : "Valor"} inputMode="decimal" className="border border-[#ddd] rounded-lg px-3 py-2 text-sm" required />
+            <input value={amount} onChange={e => setAmount(e.target.value)} placeholder={foreign ? "Valor pago lá fora" : "Valor"} inputMode="decimal" className="border border-[#ddd] rounded-lg px-3 py-2 text-sm" />
             <select value={payer} onChange={e => setPayer(e.target.value)} className="border border-[#ddd] rounded-lg px-3 py-2 text-sm bg-white">
               <option value="">Quem pagou…</option>
               {members.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
@@ -173,7 +178,7 @@ function App() {
             {foreign ? (
               <>
                 <input value={foreignCurrency} onChange={e => setForeignCurrency(e.target.value)} maxLength={3} placeholder="Moeda" className="border border-[#ddd] rounded-lg px-3 py-2 text-sm" />
-                <input value={rate} onChange={e => setRate(e.target.value)} placeholder="Taxa (1 moeda do grupo = X)" inputMode="decimal" className="border border-[#ddd] rounded-lg px-3 py-2 text-sm" required />
+                <input value={rate} onChange={e => setRate(e.target.value)} placeholder="Taxa (1 moeda do grupo = X)" inputMode="decimal" className="border border-[#ddd] rounded-lg px-3 py-2 text-sm" />
               </>
             ) : null}
             <div className="sm:col-span-2 flex flex-wrap gap-2 items-center">
@@ -187,9 +192,8 @@ function App() {
               ))}
             </div>
             <p className="sm:col-span-2 text-xs text-[#888880] m-0">Peso e relativo: 100 = cota cheia, 50 = meia cota, 49 = passagem com 51% de desconto.</p>
-            {!formValid ? <p className="sm:col-span-2 text-xs text-[#a74636] m-0">Preencha quem pagou, o valor e marque quem divide para liberar o botão.</p> : null}
             {splitPreview ? <p className="sm:col-span-2 text-xs text-[#56564f] m-0">Divisão prevista: {splitPreview}</p> : null}
-            <button disabled={!formValid} className="sm:col-span-2 self-start rounded-lg bg-[#2f3a31] text-white text-sm px-4 py-2 cursor-pointer disabled:opacity-50">Lançar</button>
+            <button className="sm:col-span-2 self-start rounded-lg bg-[#2f3a31] text-white text-sm px-4 py-2 cursor-pointer">Lançar</button>
           </form>
 
           <div className="mt-6 grid gap-3">

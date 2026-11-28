@@ -2,6 +2,9 @@
   "name": "@executor-js/app-money-tracker",
   "private": true,
   "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.mjs"
+  },
   "dependencies": {
     "apps": "0.0.1-beta.148",
     "react": "19.3.0",
