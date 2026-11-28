@@ -6,14 +6,16 @@ See the [installation skill](SKILL.md) for deployment and verification.
 
 | Tool | Input | Behavior |
 | --- | --- | --- |
-| retain | { key, text } | Stores or corrects a fact. A correction keeps the previous revision for human review. An identical repeat skips embedding and adds no revision. A forgotten key returns `forgotten` with embedding `not_attempted`. |
-| recall | { query, limit? } | Returns matching current facts with the search mode. The default limit is 3, up to 5. |
+| retain | { key, text, expectedRevision? } | Stores or corrects a fact. A correction keeps the previous revision for human review. An identical repeat skips embedding and adds no revision. A forgotten key returns `forgotten` with embedding `not_attempted`. With `expectedRevision`, the write happens only if the current revision matches (0 means the key must not exist yet); otherwise it returns `stale_revision`, writes nothing and makes no provider call. |
+| recall | { query, limit? } | Returns matching current facts with the search mode. The default limit is 3, up to 5. The query embedding is bounded at 1.2 s; on any provider failure or timeout, recall returns lexical results. |
 
 Each installation holds up to 300 current keys. Facts are limited to 600 Unicode code points, queries to 300. Only explicit corrections create history, and recall searches only current facts. Do not store secrets or sensitive conversation data.
 
 Each installation holds up to 1,000 history rows. At that limit, a correction returns `full` without changing the fact or its history. An approved `admin.forget` frees the space used by that fact’s history.
 
-Word matching works with no API key. Optional semantic search uses OpenAI text-embedding-3-small. Link a key only in Executor’s secure account form. If enabled, fact and query text may be sent to OpenAI and incur charges; saved facts are still searchable by words when embedding is unavailable. Facts written without an embedding are not backfilled automatically.
+Word matching works with no API key. Optional semantic search uses OpenAI text-embedding-3-small. Link a key only in Executor’s secure account form. If enabled, fact and query text may be sent to OpenAI and incur charges; saved facts are still searchable by words when embedding is unavailable. Facts written without an embedding are not backfilled automatically; an operator runs `admin.reindex` to backfill them.
+
+`admin.reindex { onlyMissing?, limit?, cursor? }` embeds up to `limit` facts (default 10, at most 20) in key order, one provider call each, and stops at the first provider failure. By default it selects only facts without a usable vector, including unreadable legacy vectors. It returns `attempted`, `stored`, `superseded` (the fact was corrected or forgotten meanwhile, so the vector was discarded), `remaining` and `nextCursor`. Repeat while `remaining` is above 0. With `onlyMissing: false`, pass `nextCursor` back to page through a full re-embed. It needs no approval because it deletes nothing, but each call can incur OpenAI charges. Like the other admin tools, keep it out of bot connections.
 
 ## Human review and forget
 
@@ -25,7 +27,7 @@ Open the private panel through authenticated Executor to list, filter, and revie
 
 `admin.forget` deletes the current row with its text and embedding, deletes its revision history, and writes a key-only tombstone in the same transaction. A corrected row returns `stale_revision`, and a replay returns `already_forgotten`. List, forget, and a retain blocked by a tombstone make no provider calls.
 
-Both admin operations are in the shared tools router in `apps@0.0.1-beta.143`. The app cannot distinguish a human browser from other callers at the operation level. **Before deployment or activation, exclude `admin.*` from every bot connection that can reach the app. Replace any `all` policy with an explicit selection of `retain` and `recall`, then verify actual access using the scoped client. Hold rollout if Executor cannot enforce the selection.** A private app and the review dialog do not enforce that tool boundary.
+All admin operations are in the shared tools router in `apps@0.0.1-beta.143`. The app cannot distinguish a human browser from other callers at the operation level. **Before deployment or activation, exclude `admin.*` from every bot connection that can reach the app. Replace any `all` policy with an explicit selection of `retain` and `recall`, then verify actual access using the scoped client. Hold rollout if Executor cannot enforce the selection.** A private app and the review dialog do not enforce that tool boundary.
 
 Forgetting is a logical SQLite deletion, with no restore flow. It does not purge database page remnants, backups, provider records, or copies already read. Keep migrations `0002` and `0003` and history- and tombstone-aware writers active. Builds from before `0003` ignore history, and builds from before `0002` ignore tombstones. Restoring a pre-forget snapshot can undo the fence. The fence covers only the exact key; preventing stale suggestions under different keys depends on stable Pi Bot keys and queue fencing in PR2.
 
