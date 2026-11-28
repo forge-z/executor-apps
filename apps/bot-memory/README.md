@@ -1,3 +1,5 @@
+English · [Português](README.pt-BR.md)
+
 # Bot Memory
 
 Give a bot a small, persistent store for facts it should remember across sessions. Deploy one private copy per bot. Each installation has its own SQLite database, and its bot connection must be scoped to `retain` and `recall`.
@@ -6,16 +8,16 @@ See the [installation skill](SKILL.md) for deployment and verification.
 
 | Tool | Input | Behavior |
 | --- | --- | --- |
-| retain | { key, text, expectedRevision? } | Stores or corrects a fact. A correction keeps the previous revision for human review. An identical repeat skips embedding and adds no revision. A forgotten key returns `forgotten` with embedding `not_attempted`. With `expectedRevision`, the write happens only if the current revision matches (0 means the key must not exist yet); otherwise it returns `stale_revision`, writes nothing and makes no provider call. |
-| recall | { query, limit? } | Returns matching current facts with the search mode. The default limit is 3, up to 5. The query embedding is bounded at 1.2 s; on any provider failure or timeout, recall returns lexical results. |
+| `retain` | `{ key, text, expectedRevision? }` | Stores or corrects a fact. A correction keeps the previous revision for human review. An identical repeat skips embedding and adds no revision. A forgotten key returns `forgotten` with embedding `not_attempted`, even when `expectedRevision` is supplied. For other valid requests with `expectedRevision`, a mismatch returns `stale_revision` without a write or a provider call (0 means the key must not exist yet). |
+| `recall` | `{ query, limit? }` | Returns matching current facts with the search mode. The default limit is 3, up to 5. The query embedding has a 1.2 s timeout. On any provider failure or timeout, `recall` returns lexical results. |
 
-Recall searches the key and the text of each current fact. Words are matched accent- and case-insensitively, with partial credit for a shared prefix of at least four letters (`backup`/`backups`). Each word is weighted by how few facts contain it, so a namespace that many keys share (`pi-bot.`) counts little. With usable embeddings, similarity above the query's median adds a bonus. It never removes a fact that shares a word with the query; a fact with no word in common needs cosine 0.65 or more. Results scoring under half of the best result are dropped. `tests/relevance.test.mjs` measures precision@5 on a fixed table of queries.
+`recall` searches the key and the text of each current fact. Words are matched accent- and case-insensitively. A token of at least four characters earns partial credit when it is a prefix of the other token (`backup`/`backups`). Tokens can include letters and digits. Each word is weighted by how few facts contain it, so a namespace that many keys share (`pi-bot.`) counts little. With usable embeddings, similarity above the query's median adds a bonus. A lexical match qualifies for ranking at any cosine similarity. A fact with no lexical match needs cosine similarity of 0.65 or more. The app drops results scoring under half of the best score, then applies the result limit. `tests/relevance.test.mjs` measures precision@5 on a fixed table of queries.
 
-Each installation holds up to 300 current keys. Facts are limited to 600 Unicode code points, queries to 300. Only explicit corrections create history, and recall searches only current facts. Do not store secrets or sensitive conversation data.
+Each installation holds up to 300 current keys. Facts are limited to 600 Unicode code points, queries to 300. Only explicit corrections create history, and `recall` searches only current facts. Do not store secrets or sensitive conversation data.
 
 Each installation holds up to 1,000 history rows. At that limit, a correction returns `full` without changing the fact or its history. An approved `admin.forget` frees the space used by that fact’s history.
 
-Word matching works with no API key. Optional semantic search uses OpenAI text-embedding-3-small. Link a key only in Executor’s secure account form. If enabled, fact and query text may be sent to OpenAI and incur charges; saved facts are still searchable by words when embedding is unavailable. Facts written without an embedding are not backfilled automatically; an operator runs `admin.reindex` to backfill them.
+Word matching works with no API key. Optional semantic search uses OpenAI `text-embedding-3-small` and requires exactly one linked OpenAI account. Link a key only in Executor’s secure account form. If enabled, fact and query text may be sent to OpenAI and incur charges. Saved facts are still searchable by words when embedding is unavailable. An operator runs `admin.reindex` to backfill facts saved without an embedding.
 
 `admin.reindex { onlyMissing?, limit?, cursor? }` embeds up to `limit` facts (default 10, at most 20) in key order, one provider call each, and stops at the first provider failure. By default it selects only facts without a usable vector, including unreadable legacy vectors. It returns `attempted`, `stored`, `superseded` (the fact was corrected or forgotten meanwhile, so the vector was discarded), `remaining` and `nextCursor`. Repeat while `remaining` is above 0. With `onlyMissing: false`, pass `nextCursor` back to page through a full re-embed. It needs no approval because it deletes nothing, but each call can incur OpenAI charges. Like the other admin tools, keep it out of bot connections.
 
@@ -27,7 +29,7 @@ Open the private panel through authenticated Executor to list, filter, and revie
 2. In the same app’s native Executor **Tools** tab, run `admin.forget` with those arguments. Executor shows the saved operation and inputs and resumes the call only after the operator approves. The tool declares `always()` approval. Executor rejects approval-required calls from custom app pages. [Tools and approvals](https://executor.sh/docs/concepts/tools-and-approvals)
 3. After the approved call finishes, return to the panel and select **Refresh results** to reload the current list.
 
-`admin.forget` deletes the current row with its text and embedding, deletes its revision history, and writes a key-only tombstone in the same transaction. A corrected row returns `stale_revision`, and a replay returns `already_forgotten`. List, forget, and a retain blocked by a tombstone make no provider calls.
+`admin.forget` deletes the current row with its text and embedding, deletes its revision history, and writes a key-only tombstone in the same transaction. A corrected row returns `stale_revision`, and a replay returns `already_forgotten`. List, forget, and a `retain` blocked by a tombstone make no provider calls.
 
 All admin operations are in the shared tools router in `apps@0.0.1-beta.143`. The app cannot distinguish a human browser from other callers at the operation level. **Before deployment or activation, exclude `admin.*` from every bot connection that can reach the app. Replace any `all` policy with an explicit selection of `retain` and `recall`, then verify actual access using the scoped client. Hold rollout if Executor cannot enforce the selection.** A private app and the review dialog do not enforce that tool boundary.
 
