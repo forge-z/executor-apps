@@ -185,8 +185,9 @@ test('reflect uses semantic recall for paraphrases and skips chat when that sear
   const accounts = h.accounts();
   const text = 'Meu cachorro se chama Biscoito.';
   const query = 'Qual é o nome do mascote?';
-  respond = () => embedding(0);
+  respond = request => embedding(request.body.input === text ? 0 : 1);
   await h.retain({ key: 'pet', text }, accounts);
+  await h.retain({ key: 'infra.backup', text: 'Backup diário.' }, accounts);
   requests.length = 0;
   let axis = 0;
   respond = request => request.url === api + '/embeddings' ? embedding(axis) : chat('Biscoito.');
@@ -195,7 +196,7 @@ test('reflect uses semantic recall for paraphrases and skips chat when that sear
   assert.equal(requests[0].body.input, query);
   assert.deepEqual(JSON.parse(requests[1].body.messages[1].content), { query, facts: [text] });
 
-  axis = 1;
+  axis = 2;
   requests.length = 0;
   assert.deepEqual(await h.reflect({ query }, accounts), { answer: noReflectFacts, facts: [] });
   assert.deepEqual(requests.map(request => request.url), [api + '/embeddings']);
@@ -596,6 +597,59 @@ const atCosine = cosine => Response.json({
   model, data: [{ index: 0, embedding: Array.from({ length: 256 }, (_, i) => i === 0 ? cosine : i === 1 ? Math.sqrt(1 - cosine * cosine) : 0) }],
 });
 
+const privacyParaphrase = 'o assistente aceita rastreamento anônimo?';
+const privacyFact = {
+  key: 'pref.telemetria_privacidade',
+  text: 'Rejeita telemetria anônima ligada por padrão.',
+};
+
+async function seedPrivacyFacts(h, accounts) {
+  respond = request => atCosine(request.body.input === privacyFact.text ? 0.5 : 0.2);
+  assert.equal((await h.retain(privacyFact, accounts)).embedding, 'stored');
+  assert.equal((await h.retain({ key: 'infra.backup', text: 'Backup diário.' }, accounts)).embedding, 'stored');
+}
+
+test('a paraphrase with no lexical match can recall a fact at cosine 0.5', async t => {
+  const h = await host(t);
+  const accounts = h.accounts();
+  await seedPrivacyFacts(h, accounts);
+  respond = () => embedding(0);
+
+  assert.deepEqual(await h.recall({ query: privacyParaphrase }, accounts), {
+    status: 'ok', mode: 'semantic', embedding: 'used', results: [{ ...privacyFact, revision: 1 }],
+  });
+});
+
+test('when the embedding provider is unavailable, recall requires a lexical match', async t => {
+  const h = await host(t);
+  const accounts = h.accounts();
+  await seedPrivacyFacts(h, accounts);
+  respond = () => Response.json({}, { status: 503 });
+
+  assert.deepEqual(await h.recall({ query: privacyParaphrase }, accounts), {
+    status: 'ok', mode: 'lexical', embedding: 'unavailable', results: [],
+  });
+  assert.deepEqual(await h.recall({ query: 'telemetria' }, accounts), {
+    status: 'ok', mode: 'lexical', embedding: 'unavailable', results: [{ ...privacyFact, revision: 1 }],
+  });
+});
+
+test('equal cosines give no recall results when there is no lexical match', async t => {
+  const h = await host(t);
+  const accounts = h.accounts();
+  respond = () => atCosine(0.8);
+  for (const [key, text] of [
+    ['infra.backup', 'Backup diário.'],
+    ['pessoal.cafe', 'Café coado.'],
+    ['agenda.ferias', 'Férias em dezembro.'],
+  ]) assert.equal((await h.retain({ key, text }, accounts)).embedding, 'stored');
+  respond = () => embedding(0);
+
+  assert.deepEqual(await h.recall({ query: 'helicóptero', limit: 5 }, accounts), {
+    status: 'ok', mode: 'semantic', embedding: 'used', results: [],
+  });
+});
+
 test('a fact sharing words with the query is found whether or not it has a vector, and the key counts', async t => {
   const h = await host(t);
   const accounts = h.accounts();
@@ -637,7 +691,7 @@ test('short queries and repeated key namespaces do not flood recall', async t =>
   }
   assert.deepEqual((await h.recall({ query: 'backups' }, accounts)).results.map(row => row.key), ['infra.backup']);
   assert.deepEqual((await h.recall({ query: 'deploy' }, accounts)).results.map(row => row.key), ['pi-bot.deploy']);
-  // Only stopwords: no lexical evidence, and an average cosine (0.4) admits nothing.
+  // Only stopwords and no cosine above the median.
   assert.deepEqual((await h.recall({ query: 'Você se lembra?', limit: 5 }, accounts)).results, []);
   // A one-word namespace query ties; ties resolve by key, and unrelated facts stay out.
   assert.deepEqual((await h.recall({ query: 'pi-bot', limit: 5 })).results.map(row => row.key),
