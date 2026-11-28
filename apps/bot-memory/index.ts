@@ -11,9 +11,6 @@ const capacity = 300;
 const historyCapacity = 1000;
 const defaultPageSize = 25;
 const maxPageSize = 50;
-// A fact with no word in common with the query is admitted only on a strong vector match.
-// Cosine never excludes a fact that shares words with the query.
-const minimumCosine = 0.65;
 const semanticWeight = 0.5;
 // Results scoring under half of the best one are dropped so weak matches do not pad the prompt.
 const relativeFloor = 0.5;
@@ -144,7 +141,7 @@ function rank(rows: MemoryRow[], input: string, limit: number, queryVector?: num
   const matches = [];
   for (const { row, weights, cosine } of scored) {
     const lexical = idfMass > 0 ? weights.reduce((sum, weight, i) => sum + weight * idf[i], 0) / idfMass : 0;
-    if (lexical === 0 && (cosine === undefined || cosine < minimumCosine)) continue;
+    if (lexical === 0 && cosine === undefined) continue;
     const semantic = cosine === undefined ? 0 : Math.max(0, cosine - center);
     matches.push({
       key: row.key, text: row.text, revision: row.revision,
@@ -152,7 +149,9 @@ function rank(rows: MemoryRow[], input: string, limit: number, queryVector?: num
     });
   }
   matches.sort((a, b) => b.score - a.score || b.cosine - a.cosine || (a.key < b.key ? -1 : 1));
-  const floor = (matches[0]?.score ?? 0) * relativeFloor;
+  const topScore = matches[0]?.score ?? 0;
+  if (topScore === 0) return [];
+  const floor = topScore * relativeFloor;
   return matches.filter(({ score }) => score >= floor).slice(0, limit)
     .map(({ key, text, revision }) => ({ key, text, revision }));
 }
