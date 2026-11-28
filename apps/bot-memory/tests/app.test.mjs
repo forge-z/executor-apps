@@ -140,12 +140,12 @@ test('real SDK migration and retained bot tools support accent-insensitive lexic
   }
 
   assert.deepEqual(await h.retain({ key: 'favorito', text: '  Açúcar e café.  ' }), {
-    status: 'stored', key: 'favorito', embedding: 'missing_account',
+    status: 'stored', key: 'favorito', embedding: 'missing_account', revision: 1,
   });
   await h.retain({ key: 'outro', text: 'Prefiro chá.' });
   assert.deepEqual(await h.recall({ query: '  ACUCAR cafe  ' }), {
     status: 'ok', mode: 'lexical', embedding: 'missing_account',
-    results: [{ key: 'favorito', text: 'Açúcar e café.' }],
+    results: [{ key: 'favorito', text: 'Açúcar e café.', revision: 1 }],
   });
   assert.deepEqual((await h.recall({ query: 'helicóptero' })).results, []);
   assert.equal(requests.length, 0);
@@ -382,8 +382,18 @@ test('corrections replace current text, and each installation owns its SQLite da
   await h.retain({ key: 'local', text: 'Recife' });
   assert.equal((await h.retain({ key: 'local', text: ' Recife ' })).status, 'unchanged');
   assert.equal((await h.retain({ key: 'local', text: 'Olinda' })).status, 'stored');
+  await h.retain({ key: 'outro', text: 'Outra lembrança de Olinda' });
   assert.deepEqual((await h.recall({ query: 'Recife' })).results, []);
-  assert.deepEqual((await h.recall({ query: 'Olinda' })).results, [{ key: 'local', text: 'Olinda' }]);
+  const recalled = await h.recall({ query: 'Olinda' });
+  assert.deepEqual(recalled, {
+    status: 'ok', mode: 'lexical', embedding: 'missing_account',
+    results: [
+      { key: 'local', text: 'Olinda', revision: 2 },
+      { key: 'outro', text: 'Outra lembrança de Olinda', revision: 1 },
+    ],
+  });
+  assert.deepEqual(Object.keys(recalled), ['status', 'mode', 'embedding', 'results']);
+  for (const fact of recalled.results) assert.deepEqual(Object.keys(fact), ['key', 'text', 'revision']);
   const attempt = await other.request({
     operation: 'call', tool: 'recall', kind: 'query', input: { query: 'Olinda', bank_id: 'local' },
   });
@@ -405,11 +415,11 @@ test('a paraphrase matches a retained vector while orthogonal facts stay out and
   assert.equal((await h.retain({ key: 'pet', text: fact }, accounts)).embedding, 'stored');
   assert.equal((await h.retain({ key: 'rua', text: distractor }, accounts)).embedding, 'stored');
   assert.deepEqual(await h.retain({ key: 'pet', text: ' ' + fact }, accounts), {
-    status: 'unchanged', key: 'pet', embedding: 'stored',
+    status: 'unchanged', key: 'pet', embedding: 'stored', revision: 1,
   });
   assert.deepEqual((await h.recall({ query: paraphrase })).results, []);
   assert.deepEqual(await h.recall({ query: ' ' + paraphrase }, accounts), {
-    status: 'ok', mode: 'semantic', embedding: 'used', results: [{ key: 'pet', text: fact }],
+    status: 'ok', mode: 'semantic', embedding: 'used', results: [{ key: 'pet', text: fact, revision: 1 }],
   });
   assert.deepEqual(requests.map(request => request.body), [fact, distractor, paraphrase].map(input => ({
     model, input, dimensions: 256, encoding_format: 'float',
@@ -446,7 +456,7 @@ test('a fact sharing words with the query is found whether or not it has a vecto
   // Before: the key was not searched, so this returned nothing in either mode.
   for (const linked of [accounts, undefined]) {
     assert.deepEqual((await h.recall({ query: 'Você se lembra como combinamos o fluxo de entrega?' }, linked)).results,
-      [{ key: 'pi-bot.entrega_fluxo', text: 'Branch própria, PR com CI verde e merge por squash.' }]);
+      [{ key: 'pi-bot.entrega_fluxo', text: 'Branch própria, PR com CI verde e merge por squash.', revision: 1 }]);
   }
 });
 
@@ -501,7 +511,7 @@ test('ambiguous accounts, auth errors, malformed or large bodies and network err
   await h.retain({ key: 'two', text: 'Chá' }, accounts);
   respond = () => Response.json({ error: { message: upstreamSecret } }, { status: 401 });
   const saved = await h.retain({ key: 'three', text: 'Café puro' }, accounts);
-  assert.deepEqual(saved, { status: 'stored', key: 'three', embedding: 'unauthorized' });
+  assert.deepEqual(saved, { status: 'stored', key: 'three', embedding: 'unauthorized', revision: 1 });
   for (const [fixture, state] of [
     [respond, 'unauthorized'],
     [() => Response.json({ model, data: [{ index: 0, embedding: [1] }], secret: upstreamSecret }), 'invalid_response'],
@@ -513,7 +523,7 @@ test('ambiguous accounts, auth errors, malformed or large bodies and network err
     const result = await h.recall({ query: 'cafe' }, accounts);
     assert.deepEqual(result, {
       status: 'ok', mode: 'lexical', embedding: state,
-      results: [{ key: 'one', text: 'Café' }, { key: 'three', text: 'Café puro' }],
+      results: [{ key: 'one', text: 'Café', revision: 1 }, { key: 'three', text: 'Café puro', revision: 1 }],
     });
     assert.doesNotMatch(JSON.stringify(result), new RegExp(upstreamSecret + '|' + dummyKey));
   }
@@ -572,9 +582,11 @@ test('late enrichment cannot attach an old vector to a corrected fact', { timeou
     releaseOld(embedding(0));
     await pending;
   }
-  assert.equal((await pending).embedding, 'superseded');
+  assert.deepEqual(await pending, {
+    status: 'stored', key: 'fact', embedding: 'superseded', revision: 1,
+  });
   assert.deepEqual((await h.recall({ query: 'antiga' }, accounts)).results, []);
-  assert.deepEqual((await h.recall({ query: 'atual' })).results, [{ key: 'fact', text: 'Versão atual' }]);
+  assert.deepEqual((await h.recall({ query: 'atual' })).results, [{ key: 'fact', text: 'Versão atual', revision: 2 }]);
   assert.deepEqual(transactionStates, [false, false, false]);
 });
 
@@ -608,7 +620,7 @@ test('a stalled embedding response times out and leaves lexical recall usable', 
     start(controller) { controller.enqueue(new Uint8Array([123])); },
   }));
   assert.deepEqual(await h.recall({ query: 'cafe' }, accounts), {
-    status: 'ok', mode: 'lexical', embedding: 'timeout', results: [{ key: 'fact', text: 'Café' }],
+    status: 'ok', mode: 'lexical', embedding: 'timeout', results: [{ key: 'fact', text: 'Café', revision: 1 }],
   });
   assert.equal(requests.length, 2);
   assert.equal(requests[1].signal.aborted, true);
@@ -619,12 +631,18 @@ test('retain with expectedRevision writes only on the current revision and makes
   const accounts = h.accounts();
   respond = () => embedding(0);
   assert.deepEqual(await h.retain({ key: 'pref.escrita', text: 'Frases curtas.', expectedRevision: 0 }, accounts), {
-    status: 'stored', key: 'pref.escrita', embedding: 'stored',
+    status: 'stored', key: 'pref.escrita', embedding: 'stored', revision: 1,
   });
+  const { results: [original] } = await h.recall({ query: 'Frases curtas' });
   // Two writers both read revision 1; the second correction must not clobber the first.
-  assert.equal((await h.retain({ key: 'pref.escrita', text: 'Frases curtas, sem emoji.', expectedRevision: 1 }, accounts)).status, 'stored');
+  const corrected = await h.retain({
+    key: original.key, text: 'Frases curtas, sem emoji.', expectedRevision: original.revision,
+  }, accounts);
+  assert.deepEqual(corrected, {
+    status: 'stored', key: 'pref.escrita', embedding: 'stored', revision: 2,
+  });
   const fetches = requests.length;
-  assert.deepEqual(await h.retain({ key: 'pref.escrita', text: 'Texto longo.', expectedRevision: 1 }, accounts), {
+  assert.deepEqual(await h.retain({ key: original.key, text: 'Texto longo.', expectedRevision: original.revision }, accounts), {
     status: 'stale_revision', key: 'pref.escrita', embedding: 'not_attempted',
   });
   assert.equal((await h.retain({ key: 'pref.escrita', text: 'Outro.', expectedRevision: 0 })).status, 'stale_revision');
@@ -633,7 +651,11 @@ test('retain with expectedRevision writes only on the current revision and makes
   assert.deepEqual((await h.list({ filter: 'pref' })).rows, [{
     key: 'pref.escrita', text: 'Frases curtas, sem emoji.', revision: 2, history: [{ revision: 1, text: 'Frases curtas.' }],
   }]);
-  assert.equal((await h.retain({ key: 'pref.escrita', text: ' Frases curtas, sem emoji. ', expectedRevision: 2 })).status, 'unchanged');
+  assert.deepEqual(await h.retain({
+    key: corrected.key, text: ' Frases curtas, sem emoji. ', expectedRevision: corrected.revision,
+  }), {
+    status: 'unchanged', key: 'pref.escrita', embedding: 'missing_account', revision: 2,
+  });
   for (const expectedRevision of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
     assert.equal((await h.retain({ key: 'pref.escrita', text: 'x', expectedRevision })).status, 'invalid_input');
   }
@@ -653,7 +675,7 @@ test('a stalled query embedding falls back to lexical within the recall budget, 
   t.after(() => clearTimeout(keepAlive));
   const started = performance.now();
   assert.deepEqual(await h.recall({ query: 'cafe' }, accounts), {
-    status: 'ok', mode: 'lexical', embedding: 'timeout', results: [{ key: 'fact', text: 'Café' }],
+    status: 'ok', mode: 'lexical', embedding: 'timeout', results: [{ key: 'fact', text: 'Café', revision: 1 }],
   });
   const elapsed = performance.now() - started;
   // Pi Bot waits 3 000 ms for describe + call; recall must answer with room to spare.
@@ -700,7 +722,7 @@ test('admin.reindex backfills facts stored while the provider was down, then sem
   assert.ok(h.db.prepare('SELECT embedding FROM memory WHERE key = ?').get('legacy').embedding.length > 100);
   respond = () => embedding(1);
   assert.deepEqual(await h.recall({ query: 'paráfrase sem palavras em comum' }, accounts), {
-    status: 'ok', mode: 'semantic', embedding: 'used', results: [{ key: 'gamma', text: 'Fato gamma' }],
+    status: 'ok', mode: 'semantic', embedding: 'used', results: [{ key: 'gamma', text: 'Fato gamma', revision: 1 }],
   });
   assert.doesNotMatch(JSON.stringify(await h.list()), new RegExp(upstreamSecret));
 });

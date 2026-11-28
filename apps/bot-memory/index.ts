@@ -41,14 +41,15 @@ const defaultReindexBatch = 10;
 const maxReindexBatch = 20;
 const accountStates = ["missing_account", "multiple_accounts"] as const;
 const embeddingStates = [...accountStates, ...providerFailures, "not_attempted"] as const;
-const fact = object({ key: string(), text: string() });
+const fact = object({ key: string(), text: string(), revision: number() });
 type Fact = Infer<typeof fact>;
-type MemoryRow = Fact & { revision: number; embedding: string | null };
+type MemoryRow = Fact & { embedding: string | null };
 
 const retainOutput = object({
   status: choice(["invalid_input", "full", "unchanged", "stored", "forgotten", "stale_revision"]),
   key: jsonSchema({ type: ["string", "null"] }) as Schema<string | null>,
   embedding: choice([...embeddingStates, "stored", "superseded"]),
+  revision: number().optional(),
 });
 const recallOutput = object({
   status: choice(["invalid_input", "ok"]),
@@ -136,11 +137,15 @@ function rank(rows: MemoryRow[], input: string, limit: number, queryVector?: num
     const lexical = idfMass > 0 ? weights.reduce((sum, weight, i) => sum + weight * idf[i], 0) / idfMass : 0;
     if (lexical === 0 && (cosine === undefined || cosine < minimumCosine)) continue;
     const semantic = cosine === undefined ? 0 : Math.max(0, cosine - center);
-    matches.push({ key: row.key, text: row.text, score: lexical + semanticWeight * semantic, cosine: cosine ?? 0 });
+    matches.push({
+      key: row.key, text: row.text, revision: row.revision,
+      score: lexical + semanticWeight * semantic, cosine: cosine ?? 0,
+    });
   }
   matches.sort((a, b) => b.score - a.score || b.cosine - a.cosine || (a.key < b.key ? -1 : 1));
   const floor = (matches[0]?.score ?? 0) * relativeFloor;
-  return matches.filter(({ score }) => score >= floor).slice(0, limit).map(({ key, text }) => ({ key, text }));
+  return matches.filter(({ score }) => score >= floor).slice(0, limit)
+    .map(({ key, text, revision }) => ({ key, text, revision }));
 }
 
 function readMemory(sql: SqlReader): MemoryRow[] {
@@ -177,7 +182,9 @@ const retain = mutation({
     if (expectedRevision !== undefined && (current?.revision ?? 0) !== expectedRevision) {
       return { status: "stale_revision" } as const;
     }
-    if (current?.text === text) return { status: "unchanged", hasVector: current.embedding !== null } as const;
+    if (current?.text === text) {
+      return { status: "unchanged", hasVector: current.embedding !== null, revision: current.revision } as const;
+    }
     if (current) {
       if (tx.exec<{ count: number }>("SELECT count(*) AS count FROM memory_history").one().count >= historyCapacity) {
         return { status: "full" } as const;
@@ -198,17 +205,18 @@ const retain = mutation({
   if (status === "full" || status === "forgotten" || status === "stale_revision") {
     return { status, key, embedding: "not_attempted" };
   }
+  const { revision } = saved;
   const selected = selectAccount(ctx.app.accounts.openai);
-  if (!selected.account) return { status, key, embedding: selected.reason };
-  if (status === "unchanged") return { status, key, embedding: saved.hasVector ? "stored" : "not_attempted" };
+  if (!selected.account) return { status, key, embedding: selected.reason, revision };
+  if (status === "unchanged") return { status, key, embedding: saved.hasVector ? "stored" : "not_attempted", revision };
 
   const result = await embed(ctx, selected.account, text);
-  if (!result.ok) return { status, key, embedding: result.reason };
+  if (!result.ok) return { status, key, embedding: result.reason, revision };
   const updated = ctx.sql.exec(
     "UPDATE memory SET embedding = ? WHERE key = ? AND revision = ?",
-    JSON.stringify(result.vector), key, saved.revision,
+    JSON.stringify(result.vector), key, revision,
   );
-  return { status, key, embedding: updated.rowsWritten > 0 ? "stored" : "superseded" };
+  return { status, key, embedding: updated.rowsWritten > 0 ? "stored" : "superseded", revision };
 });
 
 const recall = query({
