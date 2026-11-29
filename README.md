@@ -1,19 +1,30 @@
 # Executor Apps
 
-These apps are tools a person or an agent can deploy in Executor to run part of a workflow. Bot Memory stores facts for a bot, Money Tracker splits group expenses, Radar News collects news for review, and TV Tracker keeps a watchlist of shows and episodes.
+**Spend less time gathering information and more time deciding what to do with it.**
 
-| App | What it does | Docs | What you need |
+This is a collection of small, self-contained apps for
+[Executor](https://executor.sh). Each app takes on a repeatable part of a
+workflow—finding information, organizing it, or saving it for the next step—so
+you and your agents can focus on the work that needs judgment.
+
+## App catalog
+
+| App | What it does | Pinned `apps` version | Install with an agent |
 | --- | --- | --- | --- |
-| Bot Memory | Stores and retrieves facts across bot sessions. | [en](apps/bot-memory/README.md) / [pt-BR](apps/bot-memory/README.pt-BR.md) | Executor access. Optional OpenAI API key for semantic search. |
-| Money Tracker | Splits group expenses and shows who owes whom. | [en](apps/money-tracker/README.md) / [pt-BR](apps/money-tracker/README.pt-BR.md) | Executor access. |
-| Radar News | Collects AI, automotive, and Apple news for review. | [en](apps/radar-news/README.md) / [pt-BR](apps/radar-news/README.pt-BR.md) | Executor access. Exa API key for collection. Optional TypeSafe Jev API key for duplicate flags. |
-| TV Tracker | Tracks shows, viewing progress, and recommendations. | [en](apps/tv-tracker/README.md) / [pt-BR](apps/tv-tracker/README.pt-BR.md) | Executor access. No provider accounts or API keys required. |
+| [Browser](apps/browser/) | Gives agents a navigable, text-first web client inside Executor. | `0.0.1-beta.143` | [README](apps/browser/README.md) |
+| [Bot Memory](apps/bot-memory/) | Stores explicit facts per bot, with optional semantic search. | `0.0.1-beta.143` | [Installation skill](apps/bot-memory/SKILL.md) |
+| [Radar News](apps/radar-news/) | Collects AI, Brazilian automotive, and Apple news for an editorial workflow. | `0.0.1-beta.143` | [Installation skill](apps/radar-news/SKILL.md) |
+| [Money Tracker](apps/money-tracker/) | Splits group expenses and settles who owes whom. | `0.0.1-beta.148` | [Installation skill](apps/money-tracker/SKILL.md) |
+| [TV Tracker](apps/tv-tracker/) | Tracks shows, viewing progress, and recommendations. | `0.0.1-beta.148` | [Installation skill](apps/tv-tracker/SKILL.md) |
 
-## How to deploy
+## Get started
 
-Follow the app’s deployment and verification instructions, or give the skill to an agent with Executor management access.
+Pick an app and give your Executor-connected agent its installation skill from
+a repository revision you trust. Browser does not have an installation skill
+yet; use its README instead. Each skill explains what to deploy, how to connect
+provider accounts when needed, and how to verify the installation. Or start
+with the app’s README if you prefer to set it up yourself.
 
-- [Bot Memory skill](apps/bot-memory/SKILL.md)
-- [Money Tracker skill](apps/money-tracker/SKILL.md)
-- [Radar News skill](apps/radar-news/SKILL.md)
-- [TV Tracker skill](apps/tv-tracker/SKILL.md)
+The source is public; your deployed app, provider credentials, and collected
+data are separate. Enter keys only in Executor’s secure connection form. Review
+provider costs before running a live test or enabling a schedule.
