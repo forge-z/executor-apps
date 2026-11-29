@@ -2,7 +2,7 @@ import { FETCH_TIMEOUT_MS, MAX_HTML_BYTES, MAX_REDIRECTS } from "./limits.js";
 import { checkHttpDestination, isPrivateAddressRefusal } from "./security.js";
 
 export type FetchFailure =
-  | { ok: false; status: "invalid_input" | "blocked_destination" | "too_large" | "timeout" | "too_many_redirects" | "network_error" | "unknown_outcome"; bytes: number; elapsedMs: number }
+  | { ok: false; status: "invalid_input" | "blocked_destination" | "too_large" | "timeout" | "too_many_redirects" | "network_error" | "http_error" | "unknown_outcome"; bytes: number; elapsedMs: number }
   | { ok: false; status: "unsupported_action"; detail: string; bytes: number; elapsedMs: number };
 export type FetchedDocument = {
   ok: true;
@@ -82,7 +82,7 @@ function failure(status: FetchFailure["status"], started: number, bytes = 0, det
 export async function fetchDocument(
   ctx: FetchContext,
   initialUrl: string,
-  options: { method?: FetchMethod; body?: string; contentType?: string } = {},
+  options: { method?: FetchMethod; body?: string; contentType?: string; acceptHttpError?: boolean } = {},
   maxBytes = MAX_HTML_BYTES,
 ): Promise<FetchDocumentResult> {
   const started = performance.now();
@@ -136,6 +136,11 @@ export async function fetchDocument(
       }
       current = checkedNext.url;
       continue;
+    }
+
+    if (response.status >= 400 && options.acceptHttpError !== true) {
+      if (response.body) void response.body.cancel().catch(() => {});
+      return failure("http_error", started, totalRead, `http_${response.status}`);
     }
 
     try {
