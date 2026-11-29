@@ -27,6 +27,7 @@ export type ExtractedElement = {
   inputType?: string;
   disabled?: boolean;
   readonly?: boolean;
+  region?: string;
   tag: string;
   type: string;
   element: DomElement;
@@ -51,6 +52,13 @@ const interactiveSelector = [
 ].join(",");
 const textInputTypes = new Set(["", "text", "search", "email", "url", "tel", "number"]);
 const ignoredContentSelector = "script,style,noscript,template,svg,nav,header,footer,aside";
+const regionSelector = "nav,aside,footer,header,main,article,form";
+
+/** Closest landmark ancestor, so a caller can ignore menu and footer noise. */
+function regionOf(element: DomElement): string | undefined {
+  const owner = element.closest(regionSelector);
+  return owner === null ? undefined : owner.tagName.toLowerCase();
+}
 
 export function normalizeWhitespace(value: string): string {
   return value.replace(/\s+/gu, " ").trim();
@@ -65,7 +73,8 @@ function inputType(element: DomElement): string {
 }
 
 function isHidden(element: DomElement): boolean {
-  return element.hasAttribute("hidden") || attribute(element, "aria-hidden") === "true";
+  // An ancestor can hide a whole section, so the element's own attributes are not enough.
+  return element.closest("[hidden]") !== null || element.closest('[aria-hidden="true"]') !== null;
 }
 
 function resolveAgainst(raw: string, baseUrl: string): string {
@@ -166,6 +175,7 @@ export function parsePage(html: string, pageUrl: string): ParsedPage {
       controlId: controlIds.get(element),
       role,
       name: elementName(document, element, tag, type),
+      region: regionOf(element),
       tag,
       type,
       element,
@@ -194,6 +204,7 @@ export function publicElements(parsed: ParsedPage, makeRef: (index: number) => s
     ...(element.inputType === undefined ? {} : { inputType: element.inputType }),
     ...(element.disabled === undefined ? {} : { disabled: element.disabled }),
     ...(element.readonly === undefined ? {} : { readonly: element.readonly }),
+    ...(element.region === undefined ? {} : { region: element.region }),
   }));
   const end = offset + page.length;
   return {

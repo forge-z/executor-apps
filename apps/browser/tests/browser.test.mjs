@@ -642,3 +642,71 @@ test('runtime.probe reports fetch capabilities and metadata without exposing coo
   assert.equal(empty.performed, false);
   assert.equal(requests.length, 1);
 });
+
+test('an error status is refused as http_error instead of being stored as a page', async t => {
+  const h = await host(t);
+  respond = () => new Response('limited', { status: 429, headers: htmlType });
+  const opened = await h.open({ url: 'https://example.test/limited' });
+  assert.equal(opened.status, 'http_error');
+  assert.equal(opened.detail, 'http_429');
+  assert.equal(opened.sessionId, undefined);
+  const listed = await h.listSessions();
+  assert.deepEqual(listed.sessions, []);
+
+  respond = () => new Response('missing', { status: 404, headers: htmlType });
+  const missing = await h.open({ url: 'https://example.test/missing' });
+  assert.equal(missing.status, 'http_error');
+  assert.equal(missing.detail, 'http_404');
+});
+
+test('a successful open reports the http status it read', async t => {
+  const h = await host(t);
+  respond = () => html(navigationPage);
+  const opened = await h.open({ url: 'https://example.test/start' });
+  assert.equal(opened.status, 'ok');
+  assert.equal(opened.httpStatus, 200);
+});
+
+test('runtime.probe still diagnoses an error status instead of failing on it', async t => {
+  const h = await host(t);
+  respond = () => new Response('limited', { status: 429, headers: { ...htmlType, 'set-cookie': 'probe=1' } });
+  const probe = await h.probe({ url: 'https://example.test/limited' });
+  assert.equal(probe.outcome, 'ok');
+  assert.equal(probe.status, 429);
+  assert.equal(probe.setCookieCount, 1);
+});
+
+test('clicking a link that answers 500 keeps the revision and reports http_error', async t => {
+  const h = await host(t);
+  respond = () => html(navigationPage);
+  const opened = await h.open({ url: 'https://example.test/start' });
+  const snapshot = await h.snapshot({ sessionId: opened.sessionId });
+  const next = find(snapshot, 'Next page');
+  respond = () => new Response('boom', { status: 500, headers: htmlType });
+  const clicked = await h.click({ sessionId: opened.sessionId, revision: snapshot.revision, ref: next.ref });
+  assert.equal(clicked.status, 'http_error');
+  assert.equal(clicked.detail, 'http_500');
+  const after = await h.snapshot({ sessionId: opened.sessionId });
+  assert.equal(after.revision, snapshot.revision);
+  assert.equal(after.url, 'https://example.test/start');
+});
+
+test('snapshot labels the landmark region and keeps skipping hidden controls', async t => {
+  const h = await host(t);
+  const landmarks = page('Landmarks', [
+    '<nav><a href="/menu">Menu link</a></nav>',
+    '<main><h1>Body</h1><a href="/inside">Inside link</a><input type="hidden" name="t" value="1">',
+    '<div hidden><a href="/ghost">Ghost</a></div>',
+    '<span aria-hidden="true"><a href="/ghost2">Ghost two</a></span></main>',
+    '<footer><a href="/legal">Legal</a></footer>',
+  ].join(''));
+  respond = () => html(landmarks);
+  const opened = await h.open({ url: 'https://example.test/landmarks' });
+  const snapshot = await h.snapshot({ sessionId: opened.sessionId });
+  assert.equal(find(snapshot, 'Menu link').region, 'nav');
+  assert.equal(find(snapshot, 'Inside link').region, 'main');
+  assert.equal(find(snapshot, 'Legal').region, 'footer');
+  const names = snapshot.elements.map(row => row.name);
+  assert.equal(names.includes('Ghost'), false);
+  assert.equal(names.includes('Ghost two'), false);
+});

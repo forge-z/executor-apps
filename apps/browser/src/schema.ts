@@ -22,6 +22,7 @@ export const elementSchema = object({
   inputType: string().optional(),
   disabled: boolean().optional(),
   readonly: boolean().optional(),
+  region: string().optional(),
 });
 
 export const snapshotSchema = object({
@@ -53,7 +54,7 @@ export const snapshotQueryOutputSchema = object({
 
 export const navigationStatuses = [
   "ok", "invalid_input", "invalid_session", "stale_reference", "blocked_destination", "too_large",
-  "timeout", "too_many_redirects", "network_error", "javascript_required", "unsupported_action", "unknown_outcome",
+  "timeout", "too_many_redirects", "network_error", "http_error", "javascript_required", "unsupported_action", "unknown_outcome",
 ] as const;
 
 export const navigationOutputSchema = object({
@@ -71,6 +72,7 @@ export const openOutputSchema = object({
   title: string().optional(),
   revision: number().optional(),
   elementCount: number().optional(),
+  httpStatus: number().optional(),
 });
 
 export const fillOutputSchema = object({
@@ -96,7 +98,7 @@ export const readOutputSchema = object({
 });
 
 export const probeOutputSchema = object({
-  outcome: choice(["ok", "invalid_input", "blocked_destination", "too_large", "timeout", "too_many_redirects", "network_error", "unsupported_action", "unknown_outcome"]),
+  outcome: choice(["ok", "invalid_input", "blocked_destination", "too_large", "timeout", "too_many_redirects", "network_error", "http_error", "unsupported_action", "unknown_outcome"]),
   performed: boolean(),
   status: nullableNumber,
   redirected: nullableBoolean,
