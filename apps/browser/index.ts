@@ -152,6 +152,7 @@ const open = mutation({
     title: parsed.title,
     revision: stored.revision,
     elementCount: parsed.elements.length,
+    httpStatus: fetched.httpStatus,
   };
 });
 
@@ -374,7 +375,7 @@ const probe = query({
       setCookieCount: null, headerNames: [], bytes: null, elapsedMs: null,
     };
   }
-  const result = await fetchDocument(ctx, checked.url.href);
+  const result = await fetchDocument(ctx, checked.url.href, { acceptHttpError: true });
   if (!result.ok) {
     return {
       outcome: result.status, performed: true, status: null, redirected: null, hasGetSetCookie: capability,
