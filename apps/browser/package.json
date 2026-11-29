@@ -8,7 +8,7 @@
     "test": "tsc -p tsconfig.json && node --test tests/*.test.mjs"
   },
   "dependencies": {
-    "apps": "0.0.1-beta.143",
+    "apps": "0.0.1-beta.148",
     "linkedom": "0.18.15"
   },
   "devDependencies": {
