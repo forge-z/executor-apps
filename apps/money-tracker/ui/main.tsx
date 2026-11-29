@@ -98,8 +98,8 @@ function App() {
             const group = await newGroup({ name, currency });
             setGroupName(""); setSelected(group.id);
           }); }} className="bg-white border border-[#e4e4dd] rounded-xl p-4 flex flex-wrap gap-2">
-            <input value={groupName} onChange={e => setGroupName(e.target.value)} placeholder="Nome do grupo" className="border border-[#ddd] rounded-lg px-3 py-2 text-sm flex-1 min-w-48" />
-            <input value={groupCurrency} onChange={e => setGroupCurrency(e.target.value)} placeholder="Moeda" maxLength={3} className="border border-[#ddd] rounded-lg px-3 py-2 text-sm w-24" />
+            <input value={groupName} onChange={e => setGroupName(e.target.value)} placeholder="Nome do grupo" className="border border-[#ddd] rounded-lg px-3 py-2 text-base sm:text-sm flex-1 min-w-48" />
+            <input value={groupCurrency} onChange={e => setGroupCurrency(e.target.value)} placeholder="Moeda" maxLength={3} className="border border-[#ddd] rounded-lg px-3 py-2 text-base sm:text-sm w-24" />
             <button className="rounded-lg bg-[#2f3a31] text-white text-sm px-4 py-2 cursor-pointer">Criar grupo</button>
           </form>
           <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -131,7 +131,7 @@ function App() {
             await newMember({ groupId: detail.id, name });
             setMemberName("");
           }); }} className="mt-2 flex gap-2">
-            <input value={memberName} onChange={e => setMemberName(e.target.value)} placeholder="Nome do participante" className="border border-[#ddd] rounded-lg px-3 py-2 text-sm" />
+            <input value={memberName} onChange={e => setMemberName(e.target.value)} placeholder="Nome do participante" className="border border-[#ddd] rounded-lg px-3 py-2 text-base sm:text-sm" />
             <button className="rounded-lg bg-[#2f3a31] text-white text-sm px-4 py-2 cursor-pointer">Adicionar</button>
           </form>
 
@@ -166,9 +166,9 @@ function App() {
             setTitle(""); setAmount(""); setRate("");
           }); }} className="mt-6 bg-white border border-[#e4e4dd] rounded-xl p-4 grid gap-3 sm:grid-cols-2">
             <h3 className="sm:col-span-2 text-sm font-medium m-0">Novo lançamento</h3>
-            <input value={title} onChange={e => setTitle(e.target.value)} placeholder="Descrição" className="border border-[#ddd] rounded-lg px-3 py-2 text-sm" />
-            <input value={amount} onChange={e => setAmount(e.target.value)} placeholder={foreign ? "Valor pago lá fora" : "Valor"} inputMode="decimal" className="border border-[#ddd] rounded-lg px-3 py-2 text-sm" />
-            <select value={payer} onChange={e => setPayer(e.target.value)} className="border border-[#ddd] rounded-lg px-3 py-2 text-sm bg-white">
+            <input value={title} onChange={e => setTitle(e.target.value)} placeholder="Descrição" className="border border-[#ddd] rounded-lg px-3 py-2 text-base sm:text-sm" />
+            <input value={amount} onChange={e => setAmount(e.target.value)} placeholder={foreign ? "Valor pago lá fora" : "Valor"} inputMode="decimal" className="border border-[#ddd] rounded-lg px-3 py-2 text-base sm:text-sm" />
+            <select value={payer} onChange={e => setPayer(e.target.value)} className="border border-[#ddd] rounded-lg px-3 py-2 text-base sm:text-sm bg-white">
               <option value="">Quem pagou…</option>
               {members.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
             </select>
@@ -177,8 +177,8 @@ function App() {
             </label>
             {foreign ? (
               <>
-                <input value={foreignCurrency} onChange={e => setForeignCurrency(e.target.value)} maxLength={3} placeholder="Moeda" className="border border-[#ddd] rounded-lg px-3 py-2 text-sm" />
-                <input value={rate} onChange={e => setRate(e.target.value)} placeholder="Taxa (1 moeda do grupo = X)" inputMode="decimal" className="border border-[#ddd] rounded-lg px-3 py-2 text-sm" />
+                <input value={foreignCurrency} onChange={e => setForeignCurrency(e.target.value)} maxLength={3} placeholder="Moeda" className="border border-[#ddd] rounded-lg px-3 py-2 text-base sm:text-sm" />
+                <input value={rate} onChange={e => setRate(e.target.value)} placeholder="Taxa (1 moeda do grupo = X)" inputMode="decimal" className="border border-[#ddd] rounded-lg px-3 py-2 text-base sm:text-sm" />
               </>
             ) : null}
             <div className="sm:col-span-2 flex flex-wrap gap-2 items-center">
@@ -186,7 +186,7 @@ function App() {
                 <label key={m.id} className="flex items-center gap-1.5 text-sm rounded-full border border-[#ddd] bg-[#fafaf8] px-3 py-1.5">
                   <input type="checkbox" checked={weights[m.id] !== false} onChange={e => setWeights(w => ({ ...w, [m.id]: e.target.checked }))} /> {m.name}
                   {weights[m.id] ? (
-                    <input aria-label={"Peso de " + m.name} value={weightValues[m.id] ?? "100"} onChange={e => setWeightValues(v => ({ ...v, [m.id]: e.target.value }))} inputMode="numeric" className="w-16 border border-[#ddd] rounded-md px-2 py-0.5 text-xs" />
+                    <input aria-label={"Peso de " + m.name} value={weightValues[m.id] ?? "100"} onChange={e => setWeightValues(v => ({ ...v, [m.id]: e.target.value }))} inputMode="numeric" className="w-16 border border-[#ddd] rounded-md px-2 py-0.5 text-base sm:text-xs" />
                   ) : null}
                 </label>
               ))}
