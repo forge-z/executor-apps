@@ -11,3 +11,6 @@ coverage/
 *.sqlite
 *.sqlite-*
 *.log
+
+# Real memory facts used for local ranking measurement: personal data, never committed.
+apps/bot-memory/tests/fixtures/local-memory.json
