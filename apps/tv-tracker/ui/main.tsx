@@ -171,8 +171,8 @@ function App() {
               setTipTitle(""); setTipWhy("");
             });
           }} className="bg-white border border-[#e4e4dd] rounded-xl p-4 flex flex-col gap-2">
-            <input value={tipTitle} onChange={e => setTipTitle(e.target.value)} placeholder="New recommendation" className="border border-[#ddd] rounded-lg px-3 py-2 text-sm" />
-            <textarea value={tipWhy} onChange={e => setTipWhy(e.target.value)} placeholder="Why it fits" rows={2} className="border border-[#ddd] rounded-lg px-3 py-2 text-sm" />
+            <input value={tipTitle} onChange={e => setTipTitle(e.target.value)} placeholder="New recommendation" className="border border-[#ddd] rounded-lg px-3 py-2 text-base sm:text-sm" />
+            <textarea value={tipWhy} onChange={e => setTipWhy(e.target.value)} placeholder="Why it fits" rows={2} className="border border-[#ddd] rounded-lg px-3 py-2 text-base sm:text-sm" />
             <button className="self-start rounded-lg bg-[#2f3a31] text-white text-sm px-4 py-2 cursor-pointer">Add recommendation</button>
           </form>
         </section>
@@ -215,8 +215,8 @@ function App() {
                       </label>
                     ))}
                     <div className="flex items-center gap-2 mt-3">
-                      <input aria-label="Season" value={newSeason} onChange={e => setNewSeason(e.target.value)} inputMode="numeric" className="w-16 border border-[#ddd] rounded-md px-2 py-1 text-xs" />
-                      <input aria-label="Episode" value={newEpisode} onChange={e => setNewEpisode(e.target.value)} inputMode="numeric" className="w-16 border border-[#ddd] rounded-md px-2 py-1 text-xs" />
+                      <input aria-label="Season" value={newSeason} onChange={e => setNewSeason(e.target.value)} inputMode="numeric" className="w-16 border border-[#ddd] rounded-md px-2 py-1 text-base sm:text-xs" />
+                      <input aria-label="Episode" value={newEpisode} onChange={e => setNewEpisode(e.target.value)} inputMode="numeric" className="w-16 border border-[#ddd] rounded-md px-2 py-1 text-base sm:text-xs" />
                       <button
                         disabled={!Number(newSeason) || !Number(newEpisode)}
                         onClick={() => void run("new-episode", async () => {
@@ -237,16 +237,16 @@ function App() {
 
       <form onSubmit={e => void submit(e)} className="mt-8 bg-white border border-[#e4e4dd] rounded-xl p-4 grid gap-3 sm:grid-cols-2">
         <h2 className="sm:col-span-2 text-sm font-medium m-0">{editing ? "Edit show" : "Add show"}</h2>
-        <input value={title} onChange={e => setTitle(e.target.value)} placeholder="Show name" className="border border-[#ddd] rounded-lg px-3 py-2 text-sm" required />
-        <select value={status} onChange={e => setStatus(e.target.value)} className="border border-[#ddd] rounded-lg px-3 py-2 text-sm bg-white">
+        <input value={title} onChange={e => setTitle(e.target.value)} placeholder="Show name" className="border border-[#ddd] rounded-lg px-3 py-2 text-base sm:text-sm" required />
+        <select value={status} onChange={e => setStatus(e.target.value)} className="border border-[#ddd] rounded-lg px-3 py-2 text-base sm:text-sm bg-white">
           {labels.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select>
-        <input value={season} onChange={e => setSeason(e.target.value)} placeholder="Current season" inputMode="numeric" className="border border-[#ddd] rounded-lg px-3 py-2 text-sm" />
-        <input value={episode} onChange={e => setEpisode(e.target.value)} placeholder="Current episode" inputMode="numeric" className="border border-[#ddd] rounded-lg px-3 py-2 text-sm" />
-        <input value={released} onChange={e => setReleased(e.target.value)} placeholder="Latest released season" inputMode="numeric" className="border border-[#ddd] rounded-lg px-3 py-2 text-sm" />
-        <input value={genre} onChange={e => setGenre(e.target.value)} placeholder="Genre" className="border border-[#ddd] rounded-lg px-3 py-2 text-sm" />
-        <input value={platform} onChange={e => setPlatform(e.target.value)} placeholder="Platform" className="border border-[#ddd] rounded-lg px-3 py-2 text-sm" />
-        <input value={note} onChange={e => setNote(e.target.value)} placeholder="Note" className="sm:col-span-2 border border-[#ddd] rounded-lg px-3 py-2 text-sm" />
+        <input value={season} onChange={e => setSeason(e.target.value)} placeholder="Current season" inputMode="numeric" className="border border-[#ddd] rounded-lg px-3 py-2 text-base sm:text-sm" />
+        <input value={episode} onChange={e => setEpisode(e.target.value)} placeholder="Current episode" inputMode="numeric" className="border border-[#ddd] rounded-lg px-3 py-2 text-base sm:text-sm" />
+        <input value={released} onChange={e => setReleased(e.target.value)} placeholder="Latest released season" inputMode="numeric" className="border border-[#ddd] rounded-lg px-3 py-2 text-base sm:text-sm" />
+        <input value={genre} onChange={e => setGenre(e.target.value)} placeholder="Genre" className="border border-[#ddd] rounded-lg px-3 py-2 text-base sm:text-sm" />
+        <input value={platform} onChange={e => setPlatform(e.target.value)} placeholder="Platform" className="border border-[#ddd] rounded-lg px-3 py-2 text-base sm:text-sm" />
+        <input value={note} onChange={e => setNote(e.target.value)} placeholder="Note" className="sm:col-span-2 border border-[#ddd] rounded-lg px-3 py-2 text-base sm:text-sm" />
         <div className="sm:col-span-2 flex gap-2">
           <button className="rounded-lg bg-[#2f3a31] text-white text-sm px-4 py-2 cursor-pointer">{editing ? "Save" : "Add"}</button>
           {editing ? <button type="button" onClick={reset} className="rounded-lg border border-[#ddd] bg-white text-sm px-4 py-2 cursor-pointer">Cancel</button> : null}
