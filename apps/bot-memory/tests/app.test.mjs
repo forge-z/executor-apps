@@ -6,6 +6,8 @@ import { createAppHandler, hostContext } from 'apps/host';
 import { AppUiApi } from 'apps/ui/contracts';
 import app from '../build/index.js';
 import { synthesize } from '../build/src/openai.js';
+// Namespace import: a missing export is `undefined` in one test instead of a link error that fails the whole file.
+import * as rankModule from '../build/src/rank.js';
 
 const model = 'text-embedding-3-small';
 const chatModel = 'gpt-6-luna';
@@ -377,7 +379,7 @@ test('real SDK migration and retained bot tools support accent-insensitive lexic
   const catalog = await h.success({ operation: 'inspect', tools: ['retain', 'recall'] });
   assert.deepEqual(catalog.tools.map(tool => [tool.name, tool.readOnly]).sort(), [['recall', true], ['retain', false]]);
   for (const tool of catalog.tools) {
-    assert.deepEqual(Object.keys(tool.inputSchema.properties).sort(), tool.name === 'recall' ? ['limit', 'query'] : ['expectedRevision', 'key', 'text']);
+    assert.deepEqual(Object.keys(tool.inputSchema.properties).sort(), tool.name === 'recall' ? ['explain', 'limit', 'query'] : ['expectedRevision', 'key', 'text']);
     assert.ok(tool.outputSchema);
   }
 
@@ -792,6 +794,139 @@ test('a fact stored while the provider was down still outranks a weaker match th
   respond = () => atCosine(1);
   assert.deepEqual((await h.recall({ query: 'acesso ao servidor principal', limit: 5 }, accounts)).results.map(row => row.key),
     ['infra.servidor_principal']);
+});
+
+// SYNTHETIC cosines (atCosine): these pin the ranking mechanism, not embedding quality.
+test('a high-cosine fact with no shared word outranks a fact that shares one generic word with the query', async t => {
+  const h = await host(t);
+  const accounts = h.accounts();
+  const style = { key: 'pref.escrita', text: 'Respostas curtas e diretas, sem Markdown.' };
+  const generic = { key: 'pref.telemetria_privacidade', text: 'Rejeita telemetria ligada por padrão no chat.' };
+  // Query median 0.3 (four of five facts); the style fact sits at 0.9, i.e. 0.6 above it.
+  respond = request => atCosine(request.body.input === style.text ? 0.9 : 0.3);
+  for (const fact of [style, generic, { key: 'infra.backup', text: 'Backup diário.' },
+    { key: 'pessoal.cafe', text: 'Café coado.' }, { key: 'agenda.ferias', text: 'Férias em dezembro.' }]) {
+    assert.equal((await h.retain(fact, accounts)).embedding, 'stored');
+  }
+  respond = () => embedding(0);
+  // "formatar" is in no fact and "chat" only in the generic one: lexical 0.358 for it, 0 for the style fact.
+  // Raw centred cosine gives the style fact 0.5 * 0.6 = 0.30 and it loses; normalised by (1 - 0.3) it gets 0.43.
+  assert.deepEqual((await h.recall({ query: 'como formatar o chat?', limit: 5 }, accounts)).results.map(row => row.key),
+    ['pref.escrita', 'pref.telemetria_privacidade']);
+});
+
+test('a fact whose cosine is only a little above the median stays under the relative floor', async t => {
+  const h = await host(t);
+  const accounts = h.accounts();
+  const winner = { key: 'pref.chat', text: 'Formatar o chat sem Markdown.' };
+  const cosines = { 'Tom informal.': 0.6, 'Emojis raros.': 0.42 };
+  respond = request => atCosine(cosines[request.body.input] ?? 0.3);
+  for (const fact of [winner, { key: 'pref.tom', text: 'Tom informal.' }, { key: 'pref.emoji', text: 'Emojis raros.' },
+    { key: 'infra.backup', text: 'Backup diário.' }, { key: 'pessoal.cafe', text: 'Café coado.' },
+    { key: 'agenda.ferias', text: 'Férias em dezembro.' }]) {
+    assert.equal((await h.retain(fact, accounts)).embedding, 'stored');
+  }
+  respond = () => embedding(0);
+  // Median 0.3. Full lexical match scores 1, floor 0.5; pref.tom (0.6) at most 0.5 * 0.3 / 0.7 = 0.21, so it is dropped.
+  assert.deepEqual((await h.recall({ query: 'formatar o chat', limit: 5 }, accounts)).results.map(row => row.key),
+    ['pref.chat']);
+  // Nothing shares a word and the best is pref.tom (0.6); pref.emoji (0.42) is 0.4 of its margin over the median, under the floor.
+  assert.deepEqual((await h.recall({ query: 'helicóptero', limit: 5 }, accounts)).results.map(row => row.key),
+    ['pref.tom']);
+});
+
+test('the centred cosine is normalised by its range, guarded near 1 and clamped to [0, 1]', () => {
+  const { normalizedSemantic } = rankModule;
+  assert.equal(typeof normalizedSemantic, 'function', 'src/rank.ts exports normalizedSemantic');
+  assert.ok(Math.abs(normalizedSemantic(0.9, 0.3) - 0.6 / 0.7) < 1e-12);
+  assert.equal(normalizedSemantic(0.3, 0.3), 0);
+  assert.equal(normalizedSemantic(0.1, 0.3), 0);
+  assert.equal(normalizedSemantic(1, 0), 1);
+  assert.equal(normalizedSemantic(1 + 1e-12, 0.5), 1, 'float overshoot of a unit cosine stays at 1');
+  assert.equal(normalizedSemantic(1, 1), 0, 'no range to normalise by');
+  assert.equal(normalizedSemantic(1, 1 - 1e-12), 0, 'a near-1 median does not amplify rounding noise');
+});
+
+// explain: an instrument for measuring the ranking in production. Without it the reply must not change at all.
+const recallKeys = ['status', 'mode', 'embedding', 'results'];
+const factKeys = ['key', 'text', 'revision'];
+const explainedFactKeys = ['key', 'text', 'revision', 'score', 'lexical', 'cosine', 'semantic'];
+const explainedRecallKeys = [...recallKeys, 'center', 'floor'];
+
+async function seedExplainFacts(h, accounts) {
+  const facts = [
+    { key: 'pref.escrita', text: 'Respostas curtas e diretas, sem Markdown.' },
+    { key: 'pref.telemetria_privacidade', text: 'Rejeita telemetria ligada por padrão no chat.' },
+    { key: 'infra.backup', text: 'Backup diário.' },
+    { key: 'pessoal.cafe', text: 'Café coado.' },
+    { key: 'agenda.ferias', text: 'Férias em dezembro.' },
+  ];
+  respond = request => atCosine(request.body.input === facts[0].text ? 0.9 : 0.3);
+  for (const fact of facts) assert.equal((await h.retain(fact, accounts)).embedding, 'stored');
+  respond = () => embedding(0);
+}
+
+test('recall without explain, or with explain false, returns exactly the keys it returned before the option', async t => {
+  const h = await host(t);
+  const accounts = h.accounts();
+  await seedExplainFacts(h, accounts);
+  for (const [label, accountsFor] of [['semantic', accounts], ['lexical', { openai: [] }]]) {
+    const query = 'como formatar o chat?';
+    const absent = await h.recall({ query, limit: 5 }, accountsFor);
+    const off = await h.recall({ query, limit: 5, explain: false }, accountsFor);
+    assert.equal(absent.mode, label);
+    assert.ok(absent.results.length > 0, label);
+    assert.deepEqual(off, absent, label);
+    for (const reply of [absent, off]) {
+      assert.deepEqual(Object.keys(reply), recallKeys, label);
+      for (const row of reply.results) assert.deepEqual(Object.keys(row), factKeys, label);
+    }
+  }
+  // An invalid call keeps its old shape too, with or without explain.
+  for (const explain of [undefined, false, true]) {
+    assert.deepEqual(await h.recall({ query: '   ', explain }, accounts),
+      { status: 'invalid_input', mode: 'lexical', embedding: 'not_attempted', results: [] });
+  }
+});
+
+test('recall with explain adds only numbers derived from the scoring, and the same facts in the same order', async t => {
+  const h = await host(t);
+  const accounts = h.accounts();
+  await seedExplainFacts(h, accounts);
+  const query = 'como formatar o chat?';
+  const plain = await h.recall({ query, limit: 5 }, accounts);
+  const explained = await h.recall({ query, limit: 5, explain: true }, accounts);
+  assert.deepEqual(Object.keys(explained), explainedRecallKeys);
+  assert.deepEqual({ ...explained, center: undefined, floor: undefined,
+    results: explained.results.map(({ key, text, revision }) => ({ key, text, revision })) },
+  { ...plain, center: undefined, floor: undefined });
+  // Median of 0.3, 0.3, 0.3, 0.3, 0.9; the floor is half the best score.
+  assert.ok(Math.abs(explained.center - 0.3) < 1e-9);
+  assert.ok(Math.abs(explained.floor - rankModule.relativeFloor * explained.results[0].score) < 1e-12);
+  for (const row of explained.results) {
+    assert.deepEqual(Object.keys(row), explainedFactKeys);
+    for (const name of ['score', 'lexical', 'cosine', 'semantic']) assert.equal(typeof row[name], 'number', name);
+    assert.ok(Math.abs(row.semantic - rankModule.normalizedSemantic(row.cosine, explained.center)) < 1e-12);
+    assert.ok(Math.abs(row.score - (row.lexical + rankModule.semanticWeight * row.semantic)) < 1e-12);
+    assert.ok(row.score >= explained.floor);
+  }
+  const style = explained.results.find(row => row.key === 'pref.escrita');
+  assert.equal(style.lexical, 0);
+  assert.ok(Math.abs(style.cosine - 0.9) < 1e-9);
+  // No vector and no query: nothing beyond the fact texts the plain reply already returns.
+  const serialized = JSON.stringify(explained);
+  assert.ok(!serialized.includes('formatar'));
+  assert.ok(!Object.values(explained).some(value => Array.isArray(value) && value.some(item => typeof item === 'number')));
+  assert.ok(explained.results.every(row => Object.values(row).every(value => !Array.isArray(value))));
+
+  // Lexical mode: no cosine was computed, so cosine and center are null rather than a made-up 0.
+  const lexical = await h.recall({ query, limit: 5, explain: true }, { openai: [] });
+  assert.equal(lexical.mode, 'lexical');
+  assert.deepEqual(Object.keys(lexical), explainedRecallKeys);
+  assert.equal(lexical.center, null);
+  assert.deepEqual(lexical.results.map(row => [row.key, row.cosine, row.semantic]),
+    [['pref.telemetria_privacidade', null, 0]]);
+  assert.equal(lexical.results[0].score, lexical.results[0].lexical);
 });
 
 test('ambiguous accounts, auth errors, malformed or large bodies and network errors fall back safely', async t => {
