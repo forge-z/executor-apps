@@ -5,7 +5,7 @@ import {
 import { always } from "apps/operations/approval";
 import { choice, forgetOutput, listOutput, type ListedFact } from "./src/admin-schema.js";
 import { embed, normalizeVector, openai, providerFailures, synthesize } from "./src/openai.js";
-import { rank as rankFacts, type RankFact } from "./src/rank.js";
+import { rank as rankFacts, score as scoreFacts, selected as selectedMatches, type RankFact } from "./src/rank.js";
 
 const requirements = { app: { accounts: { openai: openai.many() } } };
 const capacity = 300;
@@ -37,11 +37,27 @@ const retainOutput = object({
   embedding: choice([...embeddingStates, "stored", "superseded"]),
   revision: number().optional(),
 });
+const nullableNumber = jsonSchema({ type: ["number", "null"] }) as Schema<number | null>;
+// With explain, numbers derived from the scoring only: never the query, its words or a vector.
+const recalledFact = object({
+  key: string(),
+  text: string(),
+  revision: number(),
+  score: number().optional(),
+  lexical: number().optional(),
+  /** null when the fact or the query has no vector. */
+  cosine: nullableNumber.optional(),
+  semantic: number().optional(),
+});
 const recallOutput = object({
   status: choice(["invalid_input", "ok"]),
   mode: choice(["lexical", "semantic"]),
   embedding: choice([...embeddingStates, "used", "no_vectors"]),
-  results: array(fact),
+  results: array(recalledFact),
+  /** With explain: median cosine of the query over the facts with a vector, null when no cosine was computed. */
+  center: nullableNumber.optional(),
+  /** With explain: the relative floor, in score units. */
+  floor: number().optional(),
 });
 const reflectOutput = object({
   answer: string(),
@@ -80,10 +96,25 @@ function storedVector(embedding: string | null): number[] | undefined {
   }
 }
 
-function rank(rows: MemoryRow[], input: string, limit: number, queryVector?: number[]): RankFact[] {
+function withVectors(rows: MemoryRow[], queryVector?: number[]) {
   // Stored vectors are parsed only when the query has one, as before the scorer moved to src/rank.ts.
-  const ranked = rows.map(row => ({ ...row, vector: queryVector ? storedVector(row.embedding) : undefined }));
-  return rankFacts(ranked, input, limit, queryVector);
+  return rows.map(row => ({ ...row, vector: queryVector ? storedVector(row.embedding) : undefined }));
+}
+
+function rank(rows: MemoryRow[], input: string, limit: number, queryVector?: number[]): RankFact[] {
+  return rankFacts(withVectors(rows, queryVector), input, limit, queryVector);
+}
+
+/** The same results as rank(), each with its score components, plus the query's center and floor. */
+function explainRank(rows: MemoryRow[], input: string, limit: number, queryVector?: number[]) {
+  const scoring = scoreFacts(withVectors(rows, queryVector), input, queryVector);
+  return {
+    results: selectedMatches(scoring, limit).map(({ key, text, revision, score, lexical, cosine, semantic }) => ({
+      key, text, revision, score, lexical, cosine: cosine ?? null, semantic,
+    })),
+    center: scoring.matches.some(({ cosine }) => cosine !== undefined) ? scoring.center : null,
+    floor: scoring.floor,
+  };
 }
 
 function readMemory(sql: SqlReader): MemoryRow[] {
@@ -162,6 +193,9 @@ const recall = query({
   input: object({
     query: string({ description: "Search text, 1–300 characters after trimming." }),
     limit: number({ description: "Whole number from 1 to 5. Defaults to 3." }).optional(),
+    explain: boolean({
+      description: "Defaults to false. When true, each result adds score, lexical, cosine and semantic, and the reply adds center and floor.",
+    }).optional(),
   }),
   output: recallOutput,
 }, async (ctx: ReadContext, input): Promise<RecallResult> => {
@@ -170,15 +204,19 @@ const recall = query({
   if (!validLength(text, maxQueryLength) || !Number.isInteger(limit) || limit < 1 || limit > maxSearchLimit) {
     return { status: "invalid_input", mode: "lexical", embedding: "not_attempted", results: [] };
   }
-  return searchMemory(ctx, text, limit);
+  return searchMemory(ctx, text, limit, input.explain === true);
 });
 
 async function searchMemory(
-  ctx: ReadContext, text: string, limit: number, selected = selectAccount(ctx.app.accounts.openai),
+  ctx: ReadContext, text: string, limit: number, explain: boolean, selected = selectAccount(ctx.app.accounts.openai),
 ): Promise<RecallResult> {
   let rows = readMemory(ctx.sql);
+  // Without explain the reply carries `results` alone, exactly as before the option existed.
+  const ranked = (queryVector?: number[]) => explain
+    ? explainRank(rows, text, limit, queryVector)
+    : { results: rank(rows, text, limit, queryVector) };
   const lexical = (embedding: RecallResult["embedding"]): RecallResult => ({
-    status: "ok", mode: "lexical", embedding, results: rank(rows, text, limit),
+    status: "ok", mode: "lexical", embedding, ...ranked(),
   });
   if (!selected.account) return lexical(selected.reason);
   if (!rows.some(row => storedVector(row.embedding))) return lexical("no_vectors");
@@ -188,7 +226,7 @@ async function searchMemory(
   rows = readMemory(ctx.sql);
   if (!result.ok) return lexical(result.reason);
   if (!rows.some(row => storedVector(row.embedding))) return lexical("no_vectors");
-  return { status: "ok", mode: "semantic", embedding: "used", results: rank(rows, text, limit, result.vector) };
+  return { status: "ok", mode: "semantic", embedding: "used", ...ranked(result.vector) };
 }
 
 const reflect = query({
@@ -211,7 +249,7 @@ const reflect = query({
   if (!selected.account) throw new ProviderError({ reason: "unavailable" });
 
   const text = input.trim();
-  const { results } = await searchMemory(ctx, text, limit, selected);
+  const { results } = await searchMemory(ctx, text, limit, false, selected);
   if (!results.length) return { answer: "Não encontrei na memória fatos que correspondam à consulta.", facts: [] };
 
   const reply = await synthesize(ctx, selected.account, text, results.map(fact => fact.text), reflectChatBudgetMs);

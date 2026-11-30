@@ -1,6 +1,6 @@
 // Recall scoring, free of the platform so tests and the ranking harness call the production code directly.
 
-/** Weight of the query-centred cosine next to the lexical score, which lies in [0, 1]. */
+/** Weight of the normalised, query-centred cosine (see normalizedSemantic) next to the lexical score; both lie in [0, 1]. */
 export const semanticWeight = 0.5;
 /** Results scoring under half of the best one are dropped so weak matches do not pad the prompt. */
 export const relativeFloor = 0.5;
@@ -28,7 +28,7 @@ export type ScoredFact = RankFact & {
   weights: number[];
   lexical: number;
   cosine: number | undefined;
-  /** max(0, cosine - center), before semanticWeight. */
+  /** normalizedSemantic(cosine, center), before semanticWeight. */
   semantic: number;
   score: number;
 };
@@ -73,6 +73,17 @@ export function inverseDocumentFrequency(df: number, total: number): number {
   return Math.log(1 + (total - df + 0.5) / (df + 0.5));
 }
 
+/**
+ * Cosine above the query's median, as a fraction of the most it can be above it: (cosine - center) / (1 - center),
+ * clamped to [0, 1]. The raw margin only spans [0, 1 - center], so semanticWeight would otherwise mean less as the
+ * median rises. A median within rounding of 1 leaves no range to divide by and contributes nothing.
+ */
+export function normalizedSemantic(cosine: number, center: number): number {
+  const range = 1 - center;
+  if (range <= 1e-9) return 0;
+  return Math.min(1, Math.max(0, (cosine - center) / range));
+}
+
 /** Every component of the ranking, for callers that need to explain a result. */
 export function score(rows: RankRow[], input: string, queryVector?: number[]): Scoring {
   const queryWords = [...words(input)];
@@ -99,7 +110,7 @@ export function score(rows: RankRow[], input: string, queryVector?: number[]): S
   for (const { row, weights, cosine } of scored) {
     const lexical = idfMass > 0 ? weights.reduce((sum, weight, i) => sum + weight * idf[i], 0) / idfMass : 0;
     if (lexical === 0 && cosine === undefined) continue;
-    const semantic = cosine === undefined ? 0 : Math.max(0, cosine - center);
+    const semantic = cosine === undefined ? 0 : normalizedSemantic(cosine, center);
     matches.push({
       key: row.key, text: row.text, revision: row.revision,
       weights, lexical, cosine, semantic, score: lexical + semanticWeight * semantic,
@@ -110,9 +121,12 @@ export function score(rows: RankRow[], input: string, queryVector?: number[]): S
   return { queryWords, df, idf, idfMass, center, matches, floor };
 }
 
-export function rank(rows: RankRow[], input: string, limit: number, queryVector?: number[]): RankFact[] {
-  const { matches, floor } = score(rows, input, queryVector);
+/** The matches rank() returns, with every component: at or above the floor, best first, at most `limit`. */
+export function selected({ matches, floor }: Scoring, limit: number): ScoredFact[] {
   if ((matches[0]?.score ?? 0) === 0) return [];
-  return matches.filter(match => match.score >= floor).slice(0, limit)
-    .map(({ key, text, revision }) => ({ key, text, revision }));
+  return matches.filter(match => match.score >= floor).slice(0, limit);
+}
+
+export function rank(rows: RankRow[], input: string, limit: number, queryVector?: number[]): RankFact[] {
+  return selected(score(rows, input, queryVector), limit).map(({ key, text, revision }) => ({ key, text, revision }));
 }

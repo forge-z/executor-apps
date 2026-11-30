@@ -11,8 +11,8 @@
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import {
-  inverseDocumentFrequency, matchWeight, median, minimumPrefixLength, prefixWeight, rank, relativeFloor,
-  score, semanticWeight, words,
+  inverseDocumentFrequency, matchWeight, median, minimumPrefixLength, normalizedSemantic, prefixWeight, rank,
+  relativeFloor, score, semanticWeight, words,
 } from '../build/src/rank.js';
 
 // The real fixture holds personal data (names, app ids, URLs) and is never committed.
@@ -27,7 +27,8 @@ export const hasFixture = loaded !== null;
 export const fixture = loaded ?? { facts: [], queries: [], adversarial: [] };
 export const limit = 5;
 
-// Each variant changes ONE thing relative to `base` (the rank() of origin/main c76e10e):
+// Each variant changes ONE thing relative to `base`: the lexical path of origin/main c76e10e, with the semantic term
+// computed by the exported normalizedSemantic() exactly as src/rank.ts does now.
 // H1 query words no fact contains keep idf(df=0) in the mass; H2 lexical times matched/all query words;
 // H3 heavier semantic term; H4 lower or no relative floor.
 const base = { unmatched: 'ignored', coverage: false, semanticWeight: 0.5, centred: true, relativeFloor: 0.5, lexicalFilter: true };
@@ -57,7 +58,7 @@ export function components(facts, query, variant, cosines) {
     let lexical = idfMass > 0 ? row.weights.reduce((sum, weight, i) => sum + weight * idf[i], 0) / idfMass : 0;
     if (variant.coverage && queryWords.length) lexical *= row.weights.filter(weight => weight > 0).length / queryWords.length;
     if (variant.lexicalFilter && lexical === 0 && row.cosine === undefined) continue;
-    const semantic = row.cosine === undefined ? 0 : Math.max(0, row.cosine - center);
+    const semantic = row.cosine === undefined ? 0 : normalizedSemantic(row.cosine, center);
     scored.push({ ...row, lexical, semantic, score: lexical + variant.semanticWeight * semantic });
   }
   scored.sort((a, b) => b.score - a.score || (b.cosine ?? 0) - (a.cosine ?? 0) || (a.key < b.key ? -1 : 1));
@@ -129,10 +130,10 @@ export function sharedWithTarget({ query, expected }) {
 }
 
 /**
- * Vector-free semantic arithmetic for one query, with s = max(0, cosine - median) for each fact.
+ * Vector-free semantic arithmetic for one query, with s = normalizedSemantic(cosine, median) for each fact.
  * toSurvive: smallest s_expected that clears the relative floor even if the top fact's own s is 0.
  * toWin: smallest (s_expected - s_strongest) that puts the expected fact first.
- * Both are lower bounds; s can never exceed 1 - median.
+ * Both are lower bounds; s lies in [0, 1].
  */
 export function semanticNeed(query, expected, variant) {
   const c = components(fixture.facts, query, { ...variant, lexicalFilter: false });
@@ -166,7 +167,7 @@ function printDiagnosis(id, variant, label) {
   console.log(`  floor = ${variant.relativeFloor} x ${f3(winner.score)} = ${f3(c.floor)}  -> expected ${mine.score >= c.floor && mine.score > 0 ? 'survives' : 'DROPPED'} in lexical mode`);
   const need = semanticNeed(q.query, q.expected, variant);
   console.log(`  semantic mode (no vectors, arithmetic only): expected needs s >= ${f3(need.toSurvive)} to clear the floor, ` +
-    `and s_expected - s_${need.rival} > ${f3(need.toWin)} to rank first (s = cosine - median, at most 1 - median)`);
+    `and s_expected - s_${need.rival} > ${f3(need.toWin)} to rank first (s = (cosine - median) / (1 - median), in [0, 1])`);
   console.log(`  results: ${c.results.join(', ') || '(none)'}`);
 }
 
@@ -214,7 +215,7 @@ function main() {
   }
 
   console.log('\n== ABLATION, semantic arithmetic (no vectors): s gap the expected fact needs to rank first ==');
-  console.log('(s = max(0, cosine - median); gap = s_expected - s_rival must exceed this; negative = lexical lead the rival must overcome)');
+  console.log('(s = normalizedSemantic(cosine, median) in [0, 1]; gap = s_expected - s_rival must exceed this; negative = lexical lead the rival must overcome)');
   const names = Object.keys(variants);
   console.log('id   ' + names.map(name => name.padStart(14)).join(' ') + '   (0.000 = lexical tie)');
   for (const [, queries] of sets) {
