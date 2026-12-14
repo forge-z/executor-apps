@@ -4,6 +4,7 @@ import { createAppClient, queryReference } from "apps/client";
 import type { Infer } from "apps";
 import type { adminList, adminThread } from "../index.js";
 import { listOutput, threadOutput } from "../src/schemas.js";
+import { listRequest, threadRequest } from "../src/panel-input.js";
 
 const client = createAppClient();
 const listRef = queryReference<typeof adminList>("admin.list");
@@ -27,7 +28,7 @@ function Panel() {
     let active = true;
     setLoading(true);
     setListError("");
-    void client.query(listRef, { scope, before, limit: 25 }, listOutput)
+    void client.query(listRef, listRequest(scope, before), listOutput)
       .then(rows => { if (active) setList(rows); })
       .catch(() => { if (active) { setList([]); setListError("Não consegui carregar os recados."); } })
       .finally(() => { if (active) setLoading(false); });
@@ -37,7 +38,7 @@ function Panel() {
     let active = true;
     setDetail(undefined);
     setDetailError("");
-    if (selected) void client.query(threadRef, { id: selected, after, limit: 25 }, threadOutput)
+    if (selected) void client.query(threadRef, threadRequest(selected, after), threadOutput)
       .then(({ thread }) => { if (active) { setDetail(thread); if (!thread) setDetailError("Conversa não encontrada."); } })
       .catch(() => { if (active) setDetailError("Não consegui abrir a conversa."); });
     return () => { active = false; };
