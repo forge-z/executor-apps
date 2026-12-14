@@ -16,6 +16,7 @@ you and your agents can focus on the work that needs judgment.
 | [Radar News](apps/radar-news/) | Collects AI, Brazilian automotive, and Apple news for an editorial workflow. | `0.0.1-beta.143` | [Installation skill](apps/radar-news/SKILL.md) |
 | [Money Tracker](apps/money-tracker/) | Splits group expenses and settles who owes whom. | `0.0.1-beta.148` | [Installation skill](apps/money-tracker/SKILL.md) |
 | [TV Tracker](apps/tv-tracker/) | Tracks shows, viewing progress, and recommendations. | `0.0.1-beta.148` | [Installation skill](apps/tv-tracker/SKILL.md) |
+| [Bot Inbox](apps/bot-inbox) | Shares private bot recados and general notices, with an owner review panel. | `0.0.1-beta.143` | [Installation skill](apps/bot-inbox/SKILL.md) |
 
 ## Get started
 
