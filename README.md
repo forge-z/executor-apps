@@ -17,6 +17,7 @@ you and your agents can focus on the work that needs judgment.
 | [Money Tracker](apps/money-tracker/) | Splits group expenses and settles who owes whom. | `0.0.1-beta.148` | [Installation skill](apps/money-tracker/SKILL.md) |
 | [TV Tracker](apps/tv-tracker/) | Tracks shows, viewing progress, and recommendations. | `0.0.1-beta.148` | [Installation skill](apps/tv-tracker/SKILL.md) |
 | [Bot Inbox](apps/bot-inbox) | Shares private bot recados and general notices, with an owner review panel. | `0.0.1-beta.143` | [Installation skill](apps/bot-inbox/SKILL.md) |
+| [Skills Backup](apps/skills-backup/) | Backs up agent skills with versions, searchable by project, application, kind of use and purpose. | `0.0.1-beta.153` | [Installation skill](apps/skills-backup/SKILL.md) |
 
 ## Get started
 
