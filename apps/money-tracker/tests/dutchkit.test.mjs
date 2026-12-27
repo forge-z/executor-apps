@@ -42,6 +42,14 @@ test('splitAmong preserves cents, breaks ties by position and rejects invalid we
   assert.deepEqual(splitAmong(cents, [2, 1]), [3, 2]);
 });
 
+test('preview and saved shares reconcile an odd cent in the same member ID order', () => {
+  const names = new Map([['b', 'B'], ['a', 'A']]);
+  const amount = moneyFromAmount(parseMajorAmount('10,01'));
+  assert.equal(dutchkit.breakdown(names, amount, { b: 100, a: 100 }), 'A 5.01 · B 5.00');
+  assert.equal(dutchkit.breakdown(names, amount, { a: 100, b: 50 }), 'A 6.67 · B 3.34');
+  assert.equal(dutchkit.breakdown(names, amount, {}), '');
+});
+
 test('convertedCents validates inputs and divides by the parsed rate before rounding', () => {
   assert.equal(convertedCents(-1, 2), undefined);
   for (const rate of [0, -1, Infinity, NaN]) {

@@ -172,6 +172,11 @@ function printDiagnosis(id, variant, label) {
 }
 
 function main() {
+  if (!hasFixture) {
+    console.error('Ranking requires the optional local fixture tests/fixtures/local-memory.json. No measurements performed.');
+    process.exitCode = 1;
+    return;
+  }
   const args = process.argv.slice(2);
   const production = productionVariant();
   if (!production) {

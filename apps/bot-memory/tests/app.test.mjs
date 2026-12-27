@@ -1207,3 +1207,55 @@ test('admin.reindex pages a full re-embed and never attaches a vector to a corre
   assert.equal((await backfill).superseded, 1);
   assert.equal(h.db.prepare('SELECT count(*) AS n FROM memory WHERE key = ?').get('b1').n, 0);
 });
+
+test('admin.reindex skips queued corrections and forgets before dispatch and advances the page', { timeout: 6000 }, async t => {
+  const h = await host(t);
+  for (const key of ['a', 'b', 'c', 'd']) await h.retain({ key, text: 'Initial ' + key });
+  const started = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  respond = () => { started.resolve(); return gate.promise; };
+  const pending = h.reindex({ onlyMissing: false, limit: 3 });
+  await started.promise;
+  try {
+    await h.retain({ key: 'b', text: 'Corrected', expectedRevision: 1 });
+    await h.forget({ key: 'c', expectedRevision: 1 });
+  } finally {
+    gate.resolve(embedding(0));
+  }
+  const page = await pending;
+  assert.deepEqual(page, {
+    status: 'ok', embedding: 'used', attempted: 1, stored: 1, superseded: 2, remaining: 1, nextCursor: 'c',
+  });
+  assert.deepEqual(requests.map(r => r.body.input), ['Initial a']);
+  assert.equal(h.db.prepare("SELECT embedding FROM memory WHERE key = 'b'").get().embedding, null);
+  respond = () => embedding(1);
+  assert.deepEqual(await h.reindex({ onlyMissing: false, cursor: page.nextCursor }), {
+    status: 'ok', embedding: 'used', attempted: 1, stored: 1, superseded: 0, remaining: 0, nextCursor: null,
+  });
+  assert.deepEqual(requests.map(r => r.body.input), ['Initial a', 'Initial d']);
+});
+
+test('admin.reindex skips a concurrent backfill but keeps a failed candidate for retry', { timeout: 6000 }, async t => {
+  const h = await host(t);
+  for (const key of ['a', 'b', 'c']) await h.retain({ key, text: 'Pending ' + key });
+  const started = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  respond = () => { started.resolve(); return gate.promise; };
+  const pending = h.reindex();
+  await started.promise;
+  try {
+    respond = () => embedding(1);
+    assert.equal((await h.reindex({ cursor: 'a', limit: 1 })).stored, 1);
+    respond = () => Response.json({}, { status: 429 });
+  } finally {
+    gate.resolve(embedding(0));
+  }
+  const page = await pending;
+  assert.deepEqual(page, {
+    status: 'ok', embedding: 'rate_limited', attempted: 2, stored: 1, superseded: 1, remaining: 1, nextCursor: 'b',
+  });
+  assert.deepEqual(requests.map(r => r.body.input), ['Pending a', 'Pending b', 'Pending c']);
+  respond = () => embedding(2);
+  assert.equal((await h.reindex({ cursor: page.nextCursor })).stored, 1);
+  assert.equal(requests.at(-1).body.input, 'Pending c');
+});

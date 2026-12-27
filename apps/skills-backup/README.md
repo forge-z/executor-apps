@@ -13,6 +13,10 @@ No provider account is needed: the app keeps everything in its own SQLite databa
 | history | query | Lists the versions of one skill. |
 | remove | mutation | Deletes a skill and all its versions. Always asks for approval. |
 
+`agent` is a label, not an access boundary. Searches without it cover all profiles in the installation. Only share the installation with callers trusted to access its contents.
+
+`save` takes a complete snapshot, not a patch. Omitting `files` saves an empty file set. `get` with a version returns that version’s content, files, note and save time, but the current skill metadata. In `history`, `files` is the length of the serialized JSON, not a file count.
+
 ## Facets
 
 | Facet | Meaning | Examples |

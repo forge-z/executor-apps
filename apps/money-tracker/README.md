@@ -10,6 +10,7 @@ Keeps the DutchKit rules in `dutchkit.ts`: money as integer cents, weighted spli
 
 - `dutchkit.ts` - money math, slices, balances, transfers, group labels (derived from DutchKit, MPL-2.0)
 - `index.ts` - tools: listGroups, createGroup, removeGroup, listMembers, addMember, removeMember, addExpense, removeExpense, listExpenses, groupSummary
+- `expense-history.ts` - reads the complete history for `groupSummary` in batches. `listExpenses` still returns only the latest 500 expenses.
 - `schema.ts` - flat output schemas (Group, Member, Expense, SummaryOut)
 - `migrations/0001_money_tracker.sql` - groups, members, expenses, expense_shares
 - `ui/` - React UI: group list, members, expense form with per-member weights, live split preview

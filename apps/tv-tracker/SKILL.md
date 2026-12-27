@@ -29,6 +29,7 @@ Use a trusted revision of this repository and an authorized Executor management 
    - `index.ts`
    - `package.json`
    - `schema.ts`
+   - `show.ts`
    - `migrations/0001_tv_tracker.sql`
    - `migrations/0002_episodes.sql`
    - `ui/assets.d.ts`

@@ -316,7 +316,7 @@ export const forgetMemory = mutation({
 });
 
 export const reindexMemory = mutation({
-  description: "Backfill embeddings in key order, one provider call per fact, stopping at the first provider failure. Repeat while remaining is above 0.",
+  description: "Backfill embeddings in key order. Skip superseded candidates and stop at the first provider failure. Continue while remaining is above 0 and embedding is used.",
   input: object({
     onlyMissing: boolean({ description: "Only facts without a usable vector. Defaults to true. Use false with nextCursor to re-embed every fact." }).optional(),
     limit: number({ description: `Whole number from 1 to ${maxReindexBatch}. Defaults to ${defaultReindexBatch}.` }).optional(),
@@ -335,8 +335,20 @@ export const reindexMemory = mutation({
   let processed = 0;
   if (selected.account) {
     for (const row of candidates.slice(0, limit)) {
+      // Earlier requests can yield to corrections, forgets or another backfill.
+      // Recheck synchronously before dispatch; the guarded UPDATE still covers in-flight changes.
+      const current = ctx.sql.exec<MemoryRow>(
+        `SELECT key, text, revision, embedding FROM memory WHERE key = ? AND revision = ?
+         AND NOT EXISTS (SELECT 1 FROM memory_tombstones WHERE key = memory.key)`,
+        row.key, row.revision,
+      ).toArray()[0];
+      if (!current || current.text !== row.text || (onlyMissing && storedVector(current.embedding))) {
+        counts.superseded++;
+        processed++;
+        continue;
+      }
       counts.attempted++;
-      const result = await embed(ctx, selected.account, row.text);
+      const result = await embed(ctx, selected.account, current.text);
       if (!result.ok) {
         embedding = result.reason;
         break;

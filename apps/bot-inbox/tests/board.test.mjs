@@ -50,3 +50,25 @@ test('retries do not duplicate messages or replies; conflicting body is rejected
   assert.equal(atlas.thread({ id: a.id }).sender, 'atlas');
   db.close();
 });
+
+test('list and reply cursors are exclusive and replies do not reorder the board', t => {
+  const { db, atlas, muse, instinct } = fixture();
+  t.after(() => db.close());
+  const first = atlas.post({ to: '@muse', text: 'first' });
+  const general = instinct.post({ text: 'general' });
+  const last = muse.post({ to: '@atlas', text: 'last' });
+  muse.reply({ id: first.id, text: 'one', requestId: 'reply-1' });
+  atlas.reply({ id: general.id, text: 'other' });
+  atlas.reply({ id: first.id, text: 'two' });
+  assert.throws(() => muse.reply({ id: last.id, text: 'one', requestId: 'reply-1' }), /conflict/i);
+
+  const [newest] = atlas.list({ scope: 'direct', limit: 1 });
+  assert.equal(newest.id, last.id);
+  assert.deepEqual(atlas.list({ scope: 'direct', before: newest.seq }).map(r => r.id), [first.id]);
+  const page = muse.thread({ id: first.id, limit: 1 });
+  assert.equal(page.replies[0].text, 'one');
+  assert.equal(page.nextAfter, page.replies[0].seq);
+  const next = muse.thread({ id: first.id, after: page.nextAfter, limit: 1 });
+  assert.deepEqual(next.replies.map(r => r.text), ['two']);
+  assert.equal(next.nextAfter, null);
+});

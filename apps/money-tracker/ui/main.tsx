@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { array, object, string } from "apps";
 import { createAppClient, mutationReference, queryReference } from "apps/client";
 import { useAppQuery } from "apps/react";
-import { expenseAmountFields, parseMajorAmount } from "../dutchkit.js";
+import { breakdown, expenseAmountFields, moneyFromAmount, parseMajorAmount } from "../dutchkit.js";
 import type { addExpense, addMember, createGroup, groupSummary, listExpenses, listGroups, listMembers, removeExpense, removeGroup } from "../index.js";
 import { Expense, Group, Member, SummaryOut } from "../schema.js";
 import { saveErrorMessage } from "./save-error.js";
@@ -72,9 +72,9 @@ function App() {
     const weight = Math.round(parseMajorAmount(weightValues[memberId] ?? "") ?? 100);
     return Number.isSafeInteger(weight) && weight > 0 ? weight : 100;
   };
-  const totalWeight = keptMembers.reduce((sum, m) => sum + weightOf(m.id), 0);
-  const splitPreview = !foreign && amountNumber !== undefined && amountNumber > 0 && totalWeight > 0
-    ? keptMembers.map(m => m.name + " " + (amountNumber * weightOf(m.id) / totalWeight).toFixed(2)).join(" · ")
+  const previewCents = !foreign && amountNumber !== undefined ? moneyFromAmount(amountNumber) : 0;
+  const splitPreview = Number.isSafeInteger(previewCents) && previewCents > 0
+    ? breakdown(nameById, previewCents, Object.fromEntries(keptMembers.map(m => [m.id, weightOf(m.id)])))
     : "";
 
   return (
@@ -183,15 +183,15 @@ function App() {
             ) : null}
             <div className="sm:col-span-2 flex flex-wrap gap-2 items-center">
               {members.map(m => (
-                <label key={m.id} className="flex items-center gap-1.5 text-sm rounded-full border border-[#ddd] bg-[#fafaf8] px-3 py-1.5">
-                  <input type="checkbox" checked={weights[m.id] !== false} onChange={e => setWeights(w => ({ ...w, [m.id]: e.target.checked }))} /> {m.name}
-                  {weights[m.id] ? (
+                <span key={m.id} className="flex items-center gap-1.5 text-sm rounded-full border border-[#ddd] bg-[#fafaf8] px-3 py-1.5">
+                  <label><input type="checkbox" checked={weights[m.id] !== false} onChange={e => setWeights(w => ({ ...w, [m.id]: e.target.checked }))} /> {m.name}</label>
+                  {weights[m.id] !== false ? (
                     <input aria-label={"Peso de " + m.name} value={weightValues[m.id] ?? "100"} onChange={e => setWeightValues(v => ({ ...v, [m.id]: e.target.value }))} inputMode="numeric" className="w-16 border border-[#ddd] rounded-md px-2 py-0.5 text-base sm:text-xs" />
                   ) : null}
-                </label>
+                </span>
               ))}
             </div>
-            <p className="sm:col-span-2 text-xs text-[#888880] m-0">Peso e relativo: 100 = cota cheia, 50 = meia cota, 49 = passagem com 51% de desconto.</p>
+            <p className="sm:col-span-2 text-xs text-[#888880] m-0">O peso é relativo: 100 = cota cheia, 50 = meia cota, 49 = passagem com 51% de desconto.</p>
             {splitPreview ? <p className="sm:col-span-2 text-xs text-[#56564f] m-0">Divisão prevista: {splitPreview}</p> : null}
             <button className="sm:col-span-2 self-start rounded-lg bg-[#2f3a31] text-white text-sm px-4 py-2 cursor-pointer">Lançar</button>
           </form>

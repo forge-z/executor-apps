@@ -1,5 +1,6 @@
 import { query, mutation, type QueryContext, type MutationContext, array, defineApp, object, string, number, router } from "apps";
-import { balancesFor, convertedCents, generateLabel, moneyFromAmount, slicesFor, transfersFor, type ExpenseEntry, type Participant } from "./dutchkit.js";
+import { breakdown, convertedCents, generateLabel, moneyFromAmount, summarizeExpenses, transfersFor, type Participant } from "./dutchkit.js";
+import { expenseHistory } from "./expense-history.js";
 import { Expense, Group, Member, SummaryOut } from "./schema.js";
 
 const requirements = {};
@@ -7,10 +8,6 @@ type GroupRow = { id: string; name: string; currency: string; label: string; cre
 type MemberRow = { id: string; group_id: string; name: string };
 type ExpenseRow = { id: string; group_id: string; payer_id: string; title: string; amount_cents: number; foreign_amount: number | null; foreign_currency: string | null; foreign_rate: number | null };
 type ShareRow = { member_id: string; weight: number };
-
-function formatCents(cents: number): string {
-  return (cents / 100).toFixed(2);
-}
 
 function groupById(sql: QueryContext<typeof requirements>["sql"], id: string): GroupRow {
   const row = sql.exec<GroupRow>("SELECT * FROM groups WHERE id = ?", id).toArray()[0];
@@ -21,11 +18,6 @@ function groupById(sql: QueryContext<typeof requirements>["sql"], id: string): G
 function namesByMemberId(sql: QueryContext<typeof requirements>["sql"], groupId: string): Map<string, string> {
   const rows = sql.exec<{ id: string; name: string }>("SELECT id, name FROM members WHERE group_id = ?", groupId).toArray();
   return new Map(rows.map(m => [m.id, m.name] as const));
-}
-
-function breakdown(nameById: Map<string, string>, amountCents: number, shares: Record<string, number>): string {
-  const slices = slicesFor(amountCents, shares);
-  return slices.map(s => (nameById.get(s.participant) ?? "?") + " " + formatCents(s.amountCents)).join(" · ");
 }
 
 export const listGroups = query(
@@ -99,7 +91,7 @@ export const addExpense = mutation(
     weights: array(object({ memberId: string(), weight: number() })),
   }), output: Expense },
   async ({ sql }: MutationContext<typeof requirements>, input) => {
-    const group = groupById(sql, input.groupId);
+    groupById(sql, input.groupId);
     const members = new Set(
       sql.exec<{ id: string }>("SELECT id FROM members WHERE group_id = ?", input.groupId).toArray().map(m => m.id),
     );
@@ -176,23 +168,10 @@ export const groupSummary = query(
       "SELECT id, name FROM members WHERE group_id = ? ORDER BY created_at", input.groupId,
     ).toArray();
     const roster: Participant[] = memberRows.map(m => ({ id: m.id, name: m.name }));
-    const nameById = new Map(roster.map(p => [p.id, p.name] as const));
-    const expenseRows = sql.exec<ExpenseRow>(
-      "SELECT * FROM expenses WHERE group_id = ? ORDER BY created_at DESC LIMIT 500", input.groupId,
-    ).toArray();
-    const entries: ExpenseEntry[] = expenseRows.map(row => {
-      const sharesRaw = sql.exec<ShareRow>(
-        "SELECT member_id, weight FROM expense_shares WHERE expense_id = ?", row.id,
-      ).toArray();
-      const shares: Record<string, number> = {};
-      for (const s of sharesRaw) if (s.weight > 0 && nameById.has(s.member_id)) shares[s.member_id] = s.weight;
-      return { id: row.id, amountCents: row.amount_cents, payer: row.payer_id, shares };
-    });
-    const list = balancesFor(entries, roster);
-    const totalSpentCents = expenseRows.reduce((sum, row) => sum + row.amount_cents, 0);
+    const { expenseCount, totalSpentCents, balances: list } = summarizeExpenses(expenseHistory(sql, input.groupId), roster);
     return {
       groupId: group.id, name: group.name, currency: group.currency,
-      totalSpentCents, memberCount: roster.length, expenseCount: expenseRows.length,
+      totalSpentCents, memberCount: roster.length, expenseCount,
       balances: list.map(b => ({ memberId: b.participant.id, name: b.participant.name, amountCents: b.amountCents })),
       transfers: transfersFor(list).map(t => ({
         fromId: t.from.id, fromName: t.from.name, toId: t.to.id, toName: t.to.name, amountCents: t.amountCents,

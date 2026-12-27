@@ -29,9 +29,11 @@ Use a trusted revision of this repository and authorized access to manage apps i
    - `index.ts`
    - `schema.ts`
    - `dutchkit.ts`
+   - `expense-history.ts`
    - `ui/assets.d.ts`
    - `ui/index.html`
    - `ui/main.tsx`
+   - `ui/save-error.ts`
    - `ui/style.css`
    - `migrations/0001_money_tracker.sql`
    - `package.json`
@@ -43,11 +45,12 @@ Use a trusted revision of this repository and authorized access to manage apps i
 
 1. Open the deployed app UI in Executor. Use **Criar grupo** to create a test group in BRL, then use **Adicionar** to add two test members.
 2. Under **Novo lançamento**, enter a test expense of `10,01` BRL, choose a payer, leave both members selected with equal weights, and select **Lançar**.
-3. Reload the UI and reopen the group. Confirm that the two members and the expense are still there. In the saved expense, add the two displayed shares. One should be 5.00 BRL and the other 5.01 BRL, for a total of 10.01 BRL. Use the saved breakdown because the form preview rounds each share separately.
-4. The [English README](README.md) records a known issue with browser writes. If a UI write fails, record the client error and report the UI check as failed. If you check the backend through Executor’s MCP tools, look for any saved test records before retrying writes. Report the MCP result separately. The hosted UI smoke test was not verified here.
+3. Reload the UI and reopen the group. Confirm that the two members and the expense are still there. In the saved expense, add the two displayed shares. One should be 5.00 BRL and the other 5.01 BRL, for a total of 10.01 BRL. Confirm that the preview matched the saved breakdown, including which member received the extra cent.
+4. The [English README](README.md) records a previous issue with browser writes. If a UI write fails, record the displayed message (the current UI maps known errors and hides technical details) and report the UI check as failed. If you check the backend through Executor’s MCP tools, look for any saved test records before retrying writes. Report the MCP result separately. The hosted UI smoke test was not verified here.
 
 ## Storage and limits
 
 - The app database stores groups in `groups`, participants in `members`, amounts and payer details in `expenses`, and per-member weights in `expense_shares`. The [initial migration](migrations/0001_money_tracker.sql) creates all four tables. Without it on a fresh database, even `listGroups` fails with a missing-table error, and group, member, and expense writes and summaries fail.
+- `listExpenses` shows the 500 most recent expenses. `groupSummary` uses the full group history for totals, balances and transfers.
 - Expense totals and shares use integer cents. Each group has one currency. The app converts a foreign amount to the group currency once at entry using the supplied exchange rate. Balances and settlements use the group currency.
 - The UI is in Portuguese. Keep the DutchKit attribution and MPL-2.0 notice in [dutchkit.ts](dutchkit.ts), which is derived from [lakafior/Dutch](https://github.com/lakafior/Dutch).

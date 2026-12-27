@@ -9,8 +9,8 @@ or Markdown. Think of a modern Lynx for agents, not a reduced Chromium.
 
 ## Install
 
-There is no separate installation skill for Browser yet. Deploy the app files in
-this directory as an Executor app, then open the app's tools through MCP.
+Follow the [installation skill](SKILL.md) for the exact file list and verification
+steps, then open the app's tools through MCP.
 
 Browser uses `apps@0.0.1-beta.143` and depends on `linkedom`. Keep the versions
 pinned in `package.json`; do not replace the SDK pin with `apps@latest`. The app
@@ -58,7 +58,7 @@ success.
 ## Verification
 
 With dependencies installed, run `npm run test` from `apps/browser`. The suite
-has 30 cases at the time of writing. It compiles the app and runs it against the
+compiles the app and runs it against the
 Executor SDK host with disposable SQLite and synthetic fetch responses; no
 network or credentials are needed.
 
