@@ -104,9 +104,9 @@ function App() {
     if (!title.trim()) return;
     const payload = {
       title: title.trim(), status,
-      stoppedSeason: season ? Number(season) : undefined,
-      stoppedEpisode: episode ? Number(episode) : undefined,
-      releasedSeason: released ? Number(released) : undefined,
+      ...(season ? { stoppedSeason: Number(season) } : {}),
+      ...(episode ? { stoppedEpisode: Number(episode) } : {}),
+      ...(released ? { releasedSeason: Number(released) } : {}),
       genre: genre.trim(), platform: platform.trim(), note: note.trim(),
     };
     await run("show", async () => {
@@ -218,7 +218,8 @@ function App() {
                       <input aria-label="Season" value={newSeason} onChange={e => setNewSeason(e.target.value)} inputMode="numeric" className="w-16 border border-[#ddd] rounded-md px-2 py-1 text-base sm:text-xs" />
                       <input aria-label="Episode" value={newEpisode} onChange={e => setNewEpisode(e.target.value)} inputMode="numeric" className="w-16 border border-[#ddd] rounded-md px-2 py-1 text-base sm:text-xs" />
                       <button
-                        disabled={!Number(newSeason) || !Number(newEpisode)}
+                        disabled={!!busy || episodesQuery.pending || !!episodesQuery.error || !Number(newSeason) || !Number(newEpisode) ||
+                          showEpisodes.some(e => e.season === Number(newSeason) && e.episode === Number(newEpisode))}
                         onClick={() => void run("new-episode", async () => {
                           await watch({ showId: s.id, season: Number(newSeason), episode: Number(newEpisode), watched: false });
                           setNewEpisode(String(Number(newEpisode) + 1));

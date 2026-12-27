@@ -29,7 +29,8 @@ export type NavigationWrite =
 function capUtf8(value: string, maxBytes: number): string {
   const bytes = new TextEncoder().encode(value);
   if (bytes.byteLength <= maxBytes) return value;
-  return new TextDecoder().decode(bytes.subarray(0, maxBytes));
+  // Discard any incomplete final character instead of adding a 3-byte replacement.
+  return new TextDecoder().decode(bytes.subarray(0, maxBytes), { stream: true });
 }
 
 export function validSessionId(sessionId: string): boolean {
@@ -167,17 +168,13 @@ export type ListedSession = {
 };
 
 export function listSessions(sql: SqlReader, now = Date.now()): ListedSession[] {
-  const rows = sql.exec<SessionRow>(
-    "SELECT * FROM sessions WHERE closed = 0 AND expires_at > ? ORDER BY created_at DESC LIMIT 100", now,
+  return sql.exec<ListedSession>(
+    `SELECT s.id, s.tab_id AS tabId, s.created_at AS createdAt, s.last_seen_at AS lastSeenAt,
+            s.expires_at AS expiresAt, p.url AS currentUrl, s.revision,
+            (SELECT count(*) FROM pages WHERE session_id = s.id) AS pageCount
+     FROM sessions s
+     LEFT JOIN history h ON h.session_id = s.id AND h.position = s.current_position
+     LEFT JOIN pages p ON p.id = h.page_id
+     WHERE s.closed = 0 AND s.expires_at > ? ORDER BY s.created_at DESC LIMIT 100`, now,
   ).toArray();
-  return rows.map(session => ({
-    id: session.id,
-    tabId: session.tab_id,
-    createdAt: session.created_at,
-    lastSeenAt: session.last_seen_at,
-    expiresAt: session.expires_at,
-    currentUrl: currentPage(sql, session)?.url ?? null,
-    revision: session.revision,
-    pageCount: pageCount(sql, session.id),
-  }));
 }

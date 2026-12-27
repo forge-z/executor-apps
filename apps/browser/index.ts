@@ -246,9 +246,7 @@ const fill = mutation({
     touchSession(tx, loaded.session.id);
   });
 
-  const rows = ctx.sql.exec<{ control_id: string; value: string }>(
-    "SELECT control_id, value FROM form_state WHERE page_id = ? ORDER BY control_id", loaded.page.id,
-  ).toArray();
+  const rows = stateRows(ctx, loaded.page.id);
   const state = rows.flatMap(row => {
     const element = loaded.parsed.elements.find(candidate => candidate.controlId === row.control_id);
     if (!element) return [];

@@ -10,9 +10,8 @@ não em um Chromium reduzido.
 
 ## Instalação
 
-Ainda não existe uma skill de instalação separada para o Browser. Implante os
-arquivos do app neste diretório como um app do Executor e depois abra as
-ferramentas do app pelo MCP.
+Consulte a lista de arquivos e os passos de verificação no [guia de instalação](SKILL.md).
+Depois, abra as ferramentas do app pelo MCP.
 
 O Browser usa `apps@0.0.1-beta.143` e depende de `linkedom`. Mantenha as versões
 fixadas em `package.json`; não substitua a versão do SDK por `apps@latest`. O
@@ -60,7 +59,7 @@ resultado desconhecido é relatado como desconhecido, nunca como sucesso.
 ## Verificação
 
 Com as dependências instaladas, execute `npm run test` em `apps/browser`. A
-suíte tem 30 casos no momento da redação. Ela compila o app e o executa contra o
+suíte compila o app e o executa contra o
 host do SDK do Executor com SQLite descartável e respostas sintéticas de fetch;
 não são necessárias credenciais nem acesso à rede.
 

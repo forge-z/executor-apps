@@ -36,6 +36,7 @@ Each `reflect` synthesis incurs an OpenAI charge. Exclude `reflect` from bot con
    - migrations/0002_memory_tombstones.sql
    - migrations/0003_memory_history.sql
    - src/openai.ts
+   - src/rank.ts
    - src/admin-schema.ts
    - ui/index.html
    - ui/main.tsx

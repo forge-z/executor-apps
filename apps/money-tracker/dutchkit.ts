@@ -56,12 +56,27 @@ export function slicesFor(amountCents: number, shares: Record<string, number>): 
   return sharers.map((k, i) => ({ participant: k, amountCents: split[i] ?? 0 }));
 }
 
+/** Use the same cent allocation and tie order in the preview and the saved expense. */
+export function breakdown(nameById: ReadonlyMap<string, string>, amountCents: number, shares: Record<string, number>): string {
+  return slicesFor(amountCents, shares)
+    .map(s => (nameById.get(s.participant) ?? "?") + " " + (s.amountCents / 100).toFixed(2)).join(" · ");
+}
+
 /** Net position per roster member; unknown participants are ignored. */
 export function balancesFor(expenses: ExpenseEntry[], roster: Participant[]): { participant: Participant; amountCents: number }[] {
+  return summarizeExpenses(expenses, roster).balances;
+}
+
+/** Count every expense once, before applying the existing roster rules to balances. */
+export function summarizeExpenses(expenses: Iterable<ExpenseEntry>, roster: Participant[]) {
+  let expenseCount = 0;
+  let totalSpentCents = 0;
   const known = new Map(roster.map(p => [p.id, p] as const));
   const net = new Map<string, number>();
   for (const p of roster) net.set(p.id, 0);
   for (const expense of expenses) {
+    expenseCount++;
+    totalSpentCents += expense.amountCents;
     const shareKeys = Object.keys(expense.shares)
       .filter(k => expense.shares[k] > 0 && known.has(k));
     if (!known.has(expense.payer) || shareKeys.length === 0) continue;
@@ -72,12 +87,13 @@ export function balancesFor(expenses: ExpenseEntry[], roster: Participant[]): { 
       net.set(slice.participant, (net.get(slice.participant) ?? 0) - slice.amountCents);
     }
   }
-  return [...net.entries()]
+  const balances = [...net.entries()]
     .filter(([id]) => known.has(id))
     .map(([id, amountCents]) => ({ participant: known.get(id)!, amountCents }))
     .sort((a, b) => (a.amountCents === b.amountCents
       ? a.participant.name.localeCompare(b.participant.name)
       : b.amountCents - a.amountCents));
+  return { expenseCount, totalSpentCents, balances };
 }
 
 /** Greedy largest-debtor-pays-largest-creditor; at most n-1 transfers. */

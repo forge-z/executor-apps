@@ -10,6 +10,7 @@ Mantém em `dutchkit.ts` as regras do DutchKit para representar valores em centa
 
 - `dutchkit.ts` - cálculos monetários, cotas, saldos, transferências e rótulos de grupos (derivado do DutchKit, MPL-2.0)
 - `index.ts` - ferramentas `listGroups`, `createGroup`, `removeGroup`, `listMembers`, `addMember`, `removeMember`, `addExpense`, `removeExpense`, `listExpenses` e `groupSummary`
+- `expense-history.ts` - lê o histórico completo em lotes para `groupSummary`. A lista de `listExpenses` continua limitada aos 500 lançamentos mais recentes.
 - `schema.ts` - esquemas de saída planos (`Group`, `Member`, `Expense`, `SummaryOut`)
 - `migrations/0001_money_tracker.sql` - `groups`, `members`, `expenses`, `expense_shares`
 - `ui/` - interface em React com lista de grupos, participantes, formulário de despesas com pesos por participante e prévia do rateio em tempo real

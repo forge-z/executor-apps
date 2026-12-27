@@ -58,6 +58,6 @@ Browser is a public-web fetcher. It refuses loopback, link-local, cloud metadata
 
 ## Verification
 
-From this directory, run `npm ci && npm run test` on Node.js 24. The suite has 30 cases at the time of writing. It compiles the app and runs it against the Executor SDK host with disposable SQLite and synthetic fetch responses; the tests need no network or credentials. For a deployment verification, also complete the post-deployment checks in step 6.
+From this directory, run `npm ci && npm run test` on Node.js 24. The suite compiles the app and runs it against the Executor SDK host with disposable SQLite and synthetic fetch responses; the tests need no network or credentials. For a deployment verification, also complete the post-deployment checks in step 6.
 
 Report the active deployment, the tool router as observed, the result of the probe, and whether any write or approval-required call was made. Never include credentials or connection URLs.

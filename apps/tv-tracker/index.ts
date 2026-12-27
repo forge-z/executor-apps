@@ -1,17 +1,11 @@
 
 import { query, mutation, type QueryContext, type MutationContext, array, defineApp, object, string, number, boolean, router } from "apps";
 import { Show, Suggestion, Episode } from "./schema.js";
+import { toShow, type ShowRow } from "./show.js";
 
 const requirements = {};
-type Row = {
-  id: string; title: string; status: string; stopped_season: number | null;
-  stopped_episode: number | null; released_season: number | null;
-  released_episode: number | null; genre: string; platform: string;
-  note: string; position: number; updated_at: number;
-};
 type SuggestionRow = {
-  id: string; title: string; why: string; platform: string; source: string;
-  status: string; position: number;
+  id: string; title: string; why: string; platform: string; source: string; status: string;
 };
 type EpisodeRow = {
   id: string; show_id: string; season: number; episode: number; watched: number;
@@ -20,7 +14,7 @@ type EpisodeRow = {
 export const listShows = query(
   { input: object({}), output: array(Show) },
   async ({ sql }: QueryContext<typeof requirements>) =>
-    sql.exec<Row>("SELECT * FROM shows ORDER BY position, title").toArray(),
+    sql.exec<ShowRow>("SELECT * FROM shows ORDER BY position, title").toArray().map(toShow),
 );
 export const addShow = mutation(
   { input: object({
@@ -30,14 +24,14 @@ export const addShow = mutation(
     genre: string().optional(), platform: string().optional(), note: string().optional(),
   }), output: Show },
   async ({ sql }: MutationContext<typeof requirements>, input) =>
-    sql.exec<Row>(
+    toShow(sql.exec<ShowRow>(
       "INSERT INTO shows (id,title,status,stopped_season,stopped_episode,released_season,released_episode,genre,platform,note,position,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *",
       input.id ?? crypto.randomUUID(), input.title, input.status,
       input.stoppedSeason ?? null, input.stoppedEpisode ?? null,
       input.releasedSeason ?? null, input.releasedEpisode ?? null,
       input.genre ?? "", input.platform ?? "", input.note ?? "",
       Date.now(), Date.now(),
-    ).one(),
+    ).one()),
 );
 export const updateShow = mutation(
   { input: object({
@@ -47,7 +41,7 @@ export const updateShow = mutation(
     genre: string().optional(), platform: string().optional(), note: string().optional(),
   }), output: Show },
   async ({ sql }: MutationContext<typeof requirements>, input) => {
-    const current = await sql.exec<Row>("SELECT * FROM shows WHERE id = ?", input.id).one();
+    const current = sql.exec<ShowRow>("SELECT * FROM shows WHERE id = ?", input.id).one();
     const v = {
       title: input.title ?? current.title,
       status: input.status ?? current.status,
@@ -59,12 +53,12 @@ export const updateShow = mutation(
       platform: input.platform ?? current.platform,
       note: input.note ?? current.note,
     };
-    return sql.exec<Row>(
+    return toShow(sql.exec<ShowRow>(
       "UPDATE shows SET title=?,status=?,stopped_season=?,stopped_episode=?,released_season=?,released_episode=?,genre=?,platform=?,note=?,updated_at=? WHERE id=? RETURNING *",
       v.title, v.status, v.stopped_season, v.stopped_episode,
       v.released_season, v.released_episode, v.genre, v.platform, v.note,
       Date.now(), input.id,
-    ).one();
+    ).one());
   },
 );
 export const removeShow = mutation(
@@ -78,13 +72,13 @@ export const removeShow = mutation(
 export const listSuggestions = query(
   { input: object({}), output: array(Suggestion) },
   async ({ sql }: QueryContext<typeof requirements>) =>
-    sql.exec<SuggestionRow>("SELECT * FROM suggestions ORDER BY position, title").toArray(),
+    sql.exec<SuggestionRow>("SELECT id, title, why, platform, source, status FROM suggestions ORDER BY position, title").toArray(),
 );
 export const addSuggestion = mutation(
   { input: object({ id: string().optional(), title: string(), why: string(), platform: string().optional(), source: string().optional(), status: string().optional() }), output: Suggestion },
   async ({ sql }: MutationContext<typeof requirements>, input) =>
     sql.exec<SuggestionRow>(
-      "INSERT INTO suggestions (id,title,why,platform,source,status,position) VALUES (?,?,?,?,?,?,?) RETURNING *",
+      "INSERT INTO suggestions (id,title,why,platform,source,status,position) VALUES (?,?,?,?,?,?,?) RETURNING id, title, why, platform, source, status",
       input.id ?? crypto.randomUUID(), input.title, input.why,
       input.platform ?? "", input.source ?? "", input.status ?? "nova", Date.now(),
     ).one(),
@@ -92,7 +86,7 @@ export const addSuggestion = mutation(
 export const setSuggestionStatus = mutation(
   { input: object({ id: string(), status: string() }), output: Suggestion },
   async ({ sql }: MutationContext<typeof requirements>, input) =>
-    sql.exec<SuggestionRow>("UPDATE suggestions SET status=? WHERE id=? RETURNING *", input.status, input.id).one(),
+    sql.exec<SuggestionRow>("UPDATE suggestions SET status=? WHERE id=? RETURNING id, title, why, platform, source, status", input.status, input.id).one(),
 );
 export const removeSuggestion = mutation(
   { input: object({ id: string() }), output: object({ id: string() }) },

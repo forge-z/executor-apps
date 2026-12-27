@@ -50,7 +50,6 @@ const interactiveSelector = [
   "a[href]", "form", "input", "textarea", "select", "button",
   "h1", "h2", "h3", "h4", "h5", "h6", "p", "li", "blockquote", "pre",
 ].join(",");
-const textInputTypes = new Set(["", "text", "search", "email", "url", "tel", "number"]);
 const ignoredContentSelector = "script,style,noscript,template,svg,nav,header,footer,aside";
 const regionSelector = "nav,aside,footer,header,main,article,form";
 
@@ -226,15 +225,6 @@ function markdownEscape(value: string): string {
   return value.replace(/([\\`*_[\]])/gu, "\\$1");
 }
 
-function resolveLink(raw: string | null, baseUrl: string): string {
-  if (!raw) return "";
-  try {
-    return new URL(raw, baseUrl).href;
-  } catch {
-    return raw;
-  }
-}
-
 function inlineMarkdown(node: DomNode, baseUrl: string): string {
   if (node.nodeType === 3) return markdownEscape(node.textContent.replace(/\s+/gu, " "));
   if (node.nodeType !== 1) return "";
@@ -243,8 +233,9 @@ function inlineMarkdown(node: DomNode, baseUrl: string): string {
   if (tag === "br") return "\n";
   const children = asArray(node.childNodes).map(child => inlineMarkdown(child, baseUrl)).join("");
   if (tag === "a") {
-    const text = children.trim() || node.getAttribute?.("href") || "";
-    const href = resolveLink(node.getAttribute?.("href") ?? null, baseUrl);
+    const raw = node.getAttribute?.("href") ?? "";
+    const text = children.trim() || raw;
+    const href = raw ? resolveAgainst(raw, baseUrl) : "";
     return href ? `[${text}](${href})` : text;
   }
   return children;

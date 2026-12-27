@@ -294,6 +294,10 @@ test('back returns to a POST result source from storage without resending the PO
   assert.equal(back.status, 'ok');
   assert.equal(back.snapshot.url, 'https://example.test/form');
   assert.equal(back.snapshot.title, 'Post form');
+  const [session] = (await h.listSessions()).sessions;
+  assert.equal(session.currentUrl, back.snapshot.url);
+  assert.equal(session.revision, back.snapshot.revision);
+  assert.equal(session.pageCount, 2);
   assert.equal(requests.length, 2);
 });
 
@@ -487,6 +491,16 @@ test('stored HTML is capped in bytes while an oversized document is refused enti
   assert.equal(opened.status, 'ok');
   const row = h.db.prepare('SELECT html FROM pages').get();
   assert.ok(new TextEncoder().encode(row.html).byteLength <= MAX_STORED_HTML_BYTES);
+});
+
+test('stored HTML drops a partial UTF-8 character at the byte limit', async t => {
+  const h = await host(t);
+  const prefix = '<html><head><title>Test</title></head><body>'.padEnd(MAX_STORED_HTML_BYTES - 1, 'x');
+  respond = () => html(prefix + '🌐</body></html>');
+  assert.equal((await h.open({ url: 'https://example.test/boundary' })).status, 'ok');
+  const row = h.db.prepare('SELECT html FROM pages').get();
+  assert.equal(Buffer.byteLength(row.html), MAX_STORED_HTML_BYTES - 1);
+  assert.ok(row.html === prefix);
 });
 
 test('a stalled fetch fails as timeout instead of success', async t => {
