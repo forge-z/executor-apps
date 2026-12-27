@@ -132,6 +132,18 @@ function embedding(axis, scale = 1) {
   });
 }
 
+// Drive the real AbortSignal race with a short synthetic deadline. The assertion
+// still verifies the production timeout requested by the call, without sleeping
+// for that full timeout on every run.
+function acceleratedDeadline(t, expectedMs) {
+  const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+  const timeout = t.mock.method(AbortSignal, 'timeout', (ms) =>
+    realTimeout(ms === expectedMs ? 20 : ms));
+  const keepAlive = setTimeout(() => {}, 1_000);
+  t.after(() => clearTimeout(keepAlive));
+  return () => assert.ok(timeout.mock.calls.some(({ arguments: args }) => args[0] === expectedMs));
+}
+
 function reflectCall(input) {
   return { operation: 'call', tool: 'reflect', kind: 'query', input };
 }
@@ -312,14 +324,12 @@ test('reflect describes a parsed HTTP 200 body with an unexpected chat payload',
 test('reflect times out a hanging chat call on its own 8 second budget without retrying', { timeout: 12_000 }, async t => {
   const h = await host(t);
   await h.retain({ key: 'fact', text: 'Café coado.' });
-  const timeout = t.mock.method(AbortSignal, 'timeout');
-  const keepAlive = setTimeout(() => {}, 11_000);
-  t.after(() => clearTimeout(keepAlive));
+  const assertBudget = acceleratedDeadline(t, 8_000);
   respond = () => new Promise(() => {});
   assert.deepEqual(await h.reflect({ query: 'Café' }, h.accounts()), {
     answer: '', facts: [{ key: 'fact', revision: 1 }], error: 'timeout',
   });
-  assert.ok(timeout.mock.calls.some(({ arguments: args }) => args[0] === 8_000));
+  assertBudget();
   assert.equal(requests.length, 1);
   assert.equal(requests[0].signal.aborted, true);
 });
@@ -1044,8 +1054,7 @@ test('a stalled embedding response times out and leaves lexical recall usable', 
   respond = () => embedding(0);
   assert.equal((await h.retain({ key: 'fact', text: 'Café' }, accounts)).embedding, 'stored');
 
-  const keepAlive = setTimeout(() => {}, 5000);
-  t.after(() => clearTimeout(keepAlive));
+  const assertBudget = acceleratedDeadline(t, 1_200);
   respond = () => new Response(new ReadableStream({
     start(controller) { controller.enqueue(new Uint8Array([123])); },
   }));
@@ -1054,6 +1063,7 @@ test('a stalled embedding response times out and leaves lexical recall usable', 
   });
   assert.equal(requests.length, 2);
   assert.equal(requests[1].signal.aborted, true);
+  assertBudget();
 });
 
 test('retain with expectedRevision writes only on the current revision and makes no provider call when stale', async t => {
@@ -1101,15 +1111,13 @@ test('a stalled query embedding falls back to lexical within the recall budget, 
   respond = () => embedding(0);
   await h.retain({ key: 'fact', text: 'Café' }, accounts);
   respond = () => new Promise(() => {});
-  const keepAlive = setTimeout(() => {}, 5000);
-  t.after(() => clearTimeout(keepAlive));
-  const started = performance.now();
+  const assertBudget = acceleratedDeadline(t, 1_200);
   assert.deepEqual(await h.recall({ query: 'cafe' }, accounts), {
     status: 'ok', mode: 'lexical', embedding: 'timeout', results: [{ key: 'fact', text: 'Café', revision: 1 }],
   });
-  const elapsed = performance.now() - started;
-  // Pi Bot waits 3 000 ms for describe + call; recall must answer with room to spare.
-  assert.ok(elapsed >= 1_100 && elapsed < 1_700, String(elapsed));
+  // The real configured budget stays inside Pi Bot's 3 s consumer deadline.
+  assertBudget();
+  assert.equal(requests.at(-1).signal.aborted, true);
 });
 
 test('admin.reindex backfills facts stored while the provider was down, then semantic recall finds them', async t => {
