@@ -5,7 +5,7 @@ header { display: flex; align-items: center; justify-content: space-between; gap
 h1, h2, p { margin: 0 0 .6rem; }
 .columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 1rem; }
 section { padding: 1rem; min-width: 0; border: 1px solid GrayText; border-radius: .65rem; }
-button, select { font: inherit; color: inherit; border-radius: .4rem; padding: .4rem .65rem; max-width: 100%; }
+button, select, input, textarea { box-sizing: border-box; overflow-wrap: anywhere; font: inherit; color: inherit; border-radius: .4rem; padding: .4rem .65rem; max-width: 100%; }
 button { cursor: pointer; }
 .card { display: block; width: 100%; margin: .55rem 0; padding: .65rem; text-align: left; overflow-wrap: anywhere; }
 .card[aria-pressed="true"] { outline: 2px solid Highlight; }
@@ -14,6 +14,8 @@ small { display: block; }
 article { margin: .7rem 0; padding: .65rem; border: 1px solid GrayText; border-radius: .5rem; overflow-wrap: anywhere; }
 article p { white-space: pre-wrap; margin: .4rem 0 0; }
 .reply { margin-left: .75rem; }
-.list { margin-top: .65rem; }
+.list { max-height: 65vh; overflow: auto; padding: .2rem; margin-top: .65rem; }
 .actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .6rem; }
-@media (max-width: 42rem) { .columns { grid-template-columns: 1fr; } }
+.decision { margin-top: 1rem; }
+textarea { display: block; width: 100%; margin: .4rem 0; resize: vertical; }
+@media (max-width: 42rem) { .list { max-height: 35vh; } header { flex-wrap: wrap; } .columns { grid-template-columns: 1fr; } }
