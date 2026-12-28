@@ -4,6 +4,14 @@ const nullableString = jsonSchema({ type: ["string", "null"] }) as Schema<string
 const nullableNumber = jsonSchema({ type: ["number", "null"] }) as Schema<number | null>;
 const note = { seq: number(), id: string(), sender: string(), text: string(), created_at: number() };
 const row = { ...note, recipient: nullableString };
+export const changesInput = jsonSchema({
+  type: "object",
+  properties: { source: { type: "string" }, after: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER } },
+  additionalProperties: false,
+}) as Schema<{ source?: string; after?: number }>;
+export const changesOutput = object({
+  source: string(), head: number(), after: number().optional(), ids: array(string()).optional(),
+});
 export const listOutput = array(object(row));
 export const threadOutput = object({
   thread: object({ ...row, replies: array(object(note)), nextAfter: nullableNumber }).optional(),
