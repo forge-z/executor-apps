@@ -9,11 +9,11 @@ const row = { ...note, recipient: nullableString, latest: number(), members: arr
   decision: string().optional(), readThrough: number().optional(), fileName: string().optional() };
 export const changesInput = jsonSchema({
   type: "object",
-  properties: { source: { type: "string" }, after: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER } },
+  properties: { attention: { const: true }, source: { type: "string" }, after: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER } },
   additionalProperties: false,
-}) as Schema<{ source?: string; after?: number }>;
+}) as Schema<{ source?: string; after?: number; attention?: true }>;
 export const changesOutput = object({
-  source: string(), head: number(), after: number().optional(), ids: array(string()).optional(),
+  source: string(), head: number(), after: number().optional(), ids: array(string()).optional(), wake: array(string()).optional(),
 });
 export const listOutput = array(object(row));
 export const threadOutput = object({

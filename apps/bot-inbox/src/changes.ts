@@ -10,7 +10,7 @@ function validEvent(id: string) {
   return match && (!match[1] || Number.isSafeInteger(Number(match[1])));
 }
 
-export function readChanges(sql: SqlReader, bot: Bot, input: { source?: string; after?: number }) {
+export function readChanges(sql: SqlReader, bot: Bot, input: { source?: string; after?: number; attention?: true }) {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid changes input.");
   const keys = Object.keys(input);
   const state = sql.exec<{ source: string; head: number }>(
@@ -20,8 +20,9 @@ export function readChanges(sql: SqlReader, bot: Bot, input: { source?: string; 
   }
   const { source, head } = state;
   if (!keys.length) return { source, head };
-  const { after } = input;
-  if (keys.length !== 2 || !keys.includes("source") || !keys.includes("after") || input.source !== source ||
+  if (keys.length === 1 && keys[0] === "attention" && input.attention === true) return { source, head, wake: [] };
+  const { after, attention } = input;
+  if (keys.length !== (attention === true ? 3 : 2) || !keys.includes("source") || !keys.includes("after") || input.source !== source ||
     after === undefined || !Number.isSafeInteger(after) || after < 0 || after > head) {
     throw new Error("Invalid changes cursor.");
   }
@@ -34,5 +35,17 @@ export function readChanges(sql: SqlReader, bot: Bot, input: { source?: string; 
   if (rows.length !== count || rows.some((row, i) => row.position !== after + i + 1 || !validEvent(row.event_id))) {
     throw new Error("Invalid mailbox events.");
   }
-  return { source, head, after, ids: rows.map(row => row.event_id) };
+  const page = { source, head, after, ids: rows.map(row => row.event_id) };
+  if (!attention) return page;
+  // Match the event itself, not other replies in the same thread. Only inspect
+  // the same visible prefix; the extra field never changes the cursor.
+  const wake = count ? sql.exec<{ event_id: string }>(
+    `SELECT e.event_id FROM inbox_events e
+     JOIN threads t ON t.id = substr(e.event_id, 3, 36)
+     LEFT JOIN replies r ON r.seq = CAST(substr(e.event_id, 40) AS INTEGER) AND r.thread_id = t.id
+     WHERE e.bot = ? AND e.position > ? AND e.position <= ?
+       AND (t.recipient IS NOT NULL AND t.recipient NOT GLOB '#*'
+         OR lower(' ' || CASE substr(e.event_id, 1, 1) WHEN 't' THEN t.text ELSE r.text END || ' ') GLOB ?)
+     ORDER BY e.position`, bot, after, after + count, `*[^a-z0-9_@]@${bot}[^a-z0-9_@]*`).toArray() : [];
+  return { ...page, wake: wake.map(row => row.event_id) };
 }

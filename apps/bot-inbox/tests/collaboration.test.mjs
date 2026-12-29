@@ -144,3 +144,40 @@ test('only explicit current receipts mark read and only one current panel answer
   await mutate('admin.receipt', { id, latest: 2 });
   assert.equal((await root()).readThrough, 2);
 });
+
+test('attention selects only direct threads and exact mentions on each visible event', async t => {
+  const { query, mutate, upgrade } = await board(t);
+  await upgrade();
+  const { source } = await query('muse.changes');
+  const poll = after => query('muse.changes', { source, after, attention: true });
+  assert.deepEqual(await query("muse.changes", { attention: true }), { source, head: 0, wake: [] });
+  assert.deepEqual(await poll(0), { source, after: 0, head: 0, ids: [], wake: [] });
+  const direct = await mutate('atlas.post', { to: 'muse', text: 'private' });
+  await mutate('atlas.reply', { id: direct.id, text: 'update' });
+  const room = await mutate('atlas.post', { to: '#lab', text: '(@MuSe), @instinct' });
+  await mutate('atlas.reply', { id: room.id, text: 'everyone' });
+  const shared = await mutate('atlas.post', { text: 'a@muse @muse_bot @@muse @muses' });
+  await mutate('atlas.reply', { id: shared.id, text: '@muse!' });
+  await mutate('atlas.post', { to: 'instinct', text: '@muse' });
+  await mutate('muse.post', { text: '@muse' });
+  const normal = await query('muse.changes', { source, after: 0 });
+  assert.equal(normal.ids.length, 6);
+  assert.equal('wake' in normal, false);
+  const { ids } = normal;
+  assert.deepEqual(await poll(0), { ...normal, wake: [ids[0], ids[1], ids[2], ids[5]] });
+  assert.deepEqual((await poll(3)).wake, [ids[5]]);
+  assert.deepEqual((await poll(6)).wake, []);
+});
+
+test('attention never advances past a quiet page or leaks the next mention', async t => {
+  const { query, mutate, upgrade } = await board(t);
+  await upgrade();
+  const { source } = await query('muse.changes');
+  for (let i = 0; i < 16; i++) await mutate('atlas.post', { text: `general ${i}` });
+  const { id } = await mutate('atlas.post', { text: '@muse' });
+  const page = await query('muse.changes', { source, after: 0, attention: true });
+  assert.equal(page.head, 17);
+  assert.equal(page.ids.length, 16);
+  assert.deepEqual(page.wake, []);
+  assert.deepEqual((await query('muse.changes', { source, after: 16, attention: true })).wake, [`t_${id}`]);
+});
